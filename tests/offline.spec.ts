@@ -75,6 +75,7 @@ test('first offline visit can load the lazy conversion worker and preserve editi
   await expect(page.getByTestId('bead-count')).toHaveText(/^1,?024$/, { timeout: 20_000 })
   await expect(page.getByRole('button', { name: '生成拼豆图纸', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: '保存作品', exact: true }).click()
+  await expect(page.locator('.toast')).toContainText('作品已收藏')
   await page.reload()
   await expect(page.getByTestId('bead-count')).toHaveText(/^1,?024$/)
   await page.getByRole('button', { name: '橡皮', exact: true }).click()

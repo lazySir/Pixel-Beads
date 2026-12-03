@@ -90,6 +90,53 @@ test('moves works to the recycle bin, exports, restores and confirms permanent d
   expect((await library(page)).projects.map((p: Project) => p.id)).toEqual([A.id])
 })
 
+test('updates an already open recycle bin when a queued deletion finishes', async ({ page }) => {
+  await seed(page, { library: JSON.stringify(container([A, B])) })
+  await expect(page.locator('.canvas-meta')).toContainText('已自动保存')
+  await showLibrary(page)
+  await page.evaluate(
+    () =>
+      new Promise<void>((acquired, reject) => {
+        void navigator.locks
+          .request('pixel-beads:library-write', async () => {
+            await new Promise<void>((release) => {
+              Object.assign(window, { releaseLibraryWrite: release })
+              acquired()
+            })
+          })
+          .catch(reject)
+      }),
+  )
+  await page.getByRole('button', { name: '删除待恢复作品B', exact: true }).click()
+  await expect
+    .poll(() =>
+      page.evaluate(async () =>
+        (await navigator.locks.query()).pending?.some(
+          (lock) => lock.name === 'pixel-beads:library-write',
+        ),
+      ),
+    )
+    .toBe(true)
+  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  const recycleBin = page.getByRole('dialog', { name: '回收站', exact: true })
+  await expect(
+    recycleBin.getByText('回收站是空的。移除收藏作品后，可以在这里恢复。', { exact: true }),
+  ).toBeVisible()
+  expect((await library(page)).trash).toEqual([])
+  await page.evaluate(() =>
+    (window as unknown as { releaseLibraryWrite: () => void }).releaseLibraryWrite(),
+  )
+  await expect(page.locator('.toast')).toContainText('已移入回收站')
+  expect((await library(page)).trash[0].project).toEqual(B)
+  await expect(
+    recycleBin.getByRole('button', { name: '恢复待恢复作品B', exact: true }),
+  ).toBeVisible()
+  await recycleBin.getByRole('button', { name: '恢复待恢复作品B', exact: true }).click()
+  await expect(recycleBin.getByText('已恢复「待恢复作品B」。', { exact: true })).toBeVisible()
+  expect((await library(page)).projects).toContainEqual(B)
+  expect((await library(page)).trash).toEqual([])
+})
+
 test('protects a corrupt draft through startup and autosave, downloads raw text and requires explicit replacement', async ({
   page,
 }) => {

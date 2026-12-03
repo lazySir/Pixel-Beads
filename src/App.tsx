@@ -1592,6 +1592,7 @@ export default function App() {
       )}
       {dialog === 'recycle' && (
         <RecycleBin
+          library={library}
           onClose={() => setDialog(null)}
           onChanged={(projects) => {
             setLibrary(projects)

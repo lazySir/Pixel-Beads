@@ -23,9 +23,11 @@ function readSnapshot(): { entries: DeletedProject[]; error: string } {
 }
 
 export function RecycleBin({
+  library,
   onClose,
   onChanged,
 }: {
+  library: Project[]
   onClose: () => void
   onChanged: (projects: Project[]) => void
 }) {
@@ -37,6 +39,13 @@ export function RecycleBin({
   const refresh = useCallback(() => {
     setSnapshot(readSnapshot())
   }, [])
+
+  useEffect(() => {
+    // Same-page writes do not dispatch a storage event. A deletion may finish
+    // after this dialog has already opened while waiting for the library lock.
+    refresh()
+    setConfirmation(null)
+  }, [library, refresh])
 
   useEffect(() => {
     const changed = (event: StorageEvent) => {
