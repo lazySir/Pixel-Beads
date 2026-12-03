@@ -1,5 +1,6 @@
 import type { BeadColor, Pattern } from '../types'
 import { hexToRgb, nearestColor } from './color'
+import { convertImageData } from './convert'
 
 export interface PixelImage {
   width: number
@@ -14,9 +15,34 @@ export interface NormalizedCrop {
 }
 
 /** Match each used source color once while preserving every target swatch for editing. */
-export function remapPalette(pattern: Pattern, targetPalette: BeadColor[]): Pattern {
+export function remapPalette(
+  pattern: Pattern,
+  targetPalette: BeadColor[],
+  maxColors?: number,
+): Pattern {
   if (targetPalette.length === 0) throw new Error('目标色卡至少需要一种颜色')
   const sourceColors = new Map(pattern.palette.map((color) => [color.id, color]))
+  if (maxColors !== undefined) {
+    if (!Number.isFinite(maxColors) || maxColors < 1) throw new Error('最大颜色数至少为 1')
+    const data = new Uint8ClampedArray(pattern.cells.length * 4)
+    pattern.cells.forEach((id, index) => {
+      if (id === null) return
+      const source = sourceColors.get(id)
+      if (!source) throw new Error(`图纸引用了不存在的色号：${id}`)
+      data.set([...hexToRgb(source.hex), 255], index * 4)
+    })
+    return convertImageData({ width: pattern.width, height: pattern.height, data }, targetPalette, {
+      width: pattern.width,
+      height: pattern.height,
+      maxColors,
+      brightness: 0,
+      contrast: 0,
+      saturation: 0,
+      dithering: false,
+      removeBackground: false,
+      backgroundTolerance: 0,
+    })
+  }
   const replacements = new Map<string, string>()
   const cells = pattern.cells.map((id) => {
     if (id === null) return null

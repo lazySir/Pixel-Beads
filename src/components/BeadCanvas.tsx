@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent } from 'react'
 import type { Pattern, Project, RenderMode, Tool } from '../types'
 import { floodFill, lineIndices, rectangleIndices, paintCells } from '../core/pattern'
@@ -16,6 +16,8 @@ interface Props {
   mirror: boolean
   crafting: boolean
   focusColor: string | null
+  navigationTarget?: { index: number; token: number }
+  onZoom?: (zoom: number) => void
   onChange: (pattern: Pattern) => void
   onPick: (color: string) => void
   onComplete: (indices: number[]) => void
@@ -28,12 +30,13 @@ export function BeadCanvas(p: Props) {
   const [available, setAvailable] = useState({ width: 640, height: 480 })
   const [draft, setDraft] = useState<Pattern | null>(null)
   const [cursor, setCursor] = useState<[number, number]>([0, 0])
-  useEffect(() => {
-    setCursor(([x, y]) => [Math.min(x, p.project.width - 1), Math.min(y, p.project.height - 1)])
-    setDraft(null)
-    stroke.current = null
-  }, [p.project.id, p.project.width, p.project.height])
+  const [targetMarker, setTargetMarker] = useState<number | null>(null)
+  const followCursor = useRef(false)
+  const lastNavigation = useRef<Props['navigationTarget']>(undefined)
+  const navigationActive = useRef(false)
   const stroke = useRef<{
+    pointerId: number
+    action: Tool | 'complete'
     start: [number, number]
     last: [number, number]
     pattern: Pattern
@@ -43,6 +46,31 @@ export function BeadCanvas(p: Props) {
     scrollX: number
     scrollY: number
   } | null>(null)
+  const touches = useRef(new Map<number, { x: number; y: number }>())
+  const multitouch = useRef(false)
+  const gesture = useRef<{
+    ids: [number, number]
+    distance: number
+    zoom: number
+    anchorX: number
+    anchorY: number
+  } | null>(null)
+  const pendingAnchor = useRef<{ x: number; y: number; clientX: number; clientY: number } | null>(
+    null,
+  )
+  useEffect(() => {
+    setCursor(([x, y]) => [Math.min(x, p.project.width - 1), Math.min(y, p.project.height - 1)])
+    setTargetMarker(null)
+  }, [p.project.id, p.project.width, p.project.height])
+  useEffect(() => {
+    // A project or tool change must never commit a preview from the previous state.
+    stroke.current = null
+    touches.current.clear()
+    gesture.current = null
+    pendingAnchor.current = null
+    multitouch.current = false
+    setDraft(null)
+  }, [p.project, p.tool, p.crafting, p.color, p.brush, p.mirror, p.focusColor])
   const pattern = draft || p.project
   const cell =
     Math.max(
@@ -55,6 +83,65 @@ export function BeadCanvas(p: Props) {
     ) * p.zoom
   const width = pattern.width * cell
   const height = pattern.height * cell
+  const placeAnchor = () => {
+    const anchor = pendingAnchor.current
+    const view = viewport.current
+    const board = canvas.current
+    if (!anchor || !view || !board) return
+    const bounds = board.getBoundingClientRect()
+    view.scrollLeft += bounds.left + bounds.width * anchor.x - anchor.clientX
+    view.scrollTop += bounds.top + bounds.height * anchor.y - anchor.clientY
+    pendingAnchor.current = null
+  }
+  useLayoutEffect(placeAnchor, [width, height])
+  useLayoutEffect(() => {
+    if (!followCursor.current || !viewport.current || !canvas.current) return
+    followCursor.current = false
+    const view = viewport.current
+    const bounds = canvas.current.getBoundingClientRect()
+    const area = view.getBoundingClientRect()
+    const x = bounds.left + cursor[0] * cell - area.left
+    const y = bounds.top + cursor[1] * cell - area.top
+    if (x < 8) view.scrollLeft += x - 8
+    else if (x + cell > view.clientWidth - 8) view.scrollLeft += x + cell - view.clientWidth + 8
+    if (y < 8) view.scrollTop += y - 8
+    else if (y + cell > view.clientHeight - 8) view.scrollTop += y + cell - view.clientHeight + 8
+  }, [cursor])
+  useLayoutEffect(() => {
+    const target = p.navigationTarget
+    const view = viewport.current
+    const board = canvas.current
+    if (
+      !target ||
+      !view ||
+      !board ||
+      !Number.isInteger(target.index) ||
+      target.index < 0 ||
+      target.index >= p.project.cells.length
+    )
+      return
+    if (lastNavigation.current !== target) {
+      lastNavigation.current = target
+      navigationActive.current = true
+    }
+    if (!navigationActive.current) return
+    const x = target.index % p.project.width
+    const y = Math.floor(target.index / p.project.width)
+    const bounds = board.getBoundingClientRect()
+    const area = view.getBoundingClientRect()
+    view.scrollLeft += bounds.left + (x + 0.5) * cell - area.left - view.clientWidth / 2
+    view.scrollTop += bounds.top + (y + 0.5) * cell - area.top - view.clientHeight / 2
+    setCursor([x, y])
+    setTargetMarker(target.index)
+  }, [
+    p.navigationTarget?.index,
+    p.navigationTarget?.token,
+    p.project.id,
+    p.project.width,
+    p.project.height,
+    available.width,
+    available.height,
+  ])
   useEffect(() => {
     const observer = new ResizeObserver((entries) =>
       setAvailable({
@@ -69,11 +156,18 @@ export function BeadCanvas(p: Props) {
   useEffect(() => {
     const el = canvas.current
     if (!el) return
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    el.width = Math.ceil(width * dpr)
-    el.height = Math.ceil(height * dpr)
+    // Keep large, highly zoomed patterns within a predictable bitmap budget.
+    const dpr = Math.min(
+      window.devicePixelRatio || 1,
+      2,
+      8192 / width,
+      8192 / height,
+      Math.sqrt((16 * 1024 * 1024) / (width * height)),
+    )
+    el.width = Math.max(1, Math.floor(width * dpr))
+    el.height = Math.max(1, Math.floor(height * dpr))
     const ctx = el.getContext('2d')!
-    ctx.scale(dpr, dpr)
+    ctx.scale(el.width / width, el.height / height)
     const colors = new Map(pattern.palette.map((c) => [c.id, c]))
     const done = new Set(p.project.completed)
     for (let y = 0; y < pattern.height; y++)
@@ -159,6 +253,16 @@ export function BeadCanvas(p: Props) {
       ctx.lineWidth = 2
       ctx.strokeRect(cursor[0] * cell + 1, cursor[1] * cell + 1, cell - 2, cell - 2)
     }
+    if (targetMarker !== null) {
+      const x = (targetMarker % pattern.width) * cell
+      const y = Math.floor(targetMarker / pattern.width) * cell
+      ctx.strokeStyle = '#fff'
+      ctx.lineWidth = 5
+      ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2)
+      ctx.strokeStyle = '#be5638'
+      ctx.lineWidth = 2
+      ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2)
+    }
   }, [
     pattern,
     width,
@@ -171,6 +275,7 @@ export function BeadCanvas(p: Props) {
     p.focusColor,
     p.project.completed,
     cursor,
+    targetMarker,
   ])
 
   const position = (e: ReactPointerEvent): [number, number] => {
@@ -211,32 +316,92 @@ export function BeadCanvas(p: Props) {
         : lineIndices(base.width, base.height, ...from, ...to)
     return paintCells(base, expand(indices), p.tool === 'eraser' ? null : p.color)
   }
-  const finish = useCallback(() => {
-    const s = stroke.current
-    if (!s) return
-    if (p.tool !== 'hand' && p.tool !== 'picker' && !p.crafting) p.onChange(s.pattern)
+  const discardStroke = () => {
     stroke.current = null
     setDraft(null)
-  }, [p])
+  }
+  const beginGesture = () => {
+    const entries = [...touches.current.entries()]
+    if (entries.length < 2 || !canvas.current) {
+      gesture.current = null
+      return
+    }
+    const [[idA, a], [idB, b]] = entries
+    const bounds = canvas.current.getBoundingClientRect()
+    gesture.current = {
+      ids: [idA, idB],
+      distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      zoom: p.zoom,
+      anchorX: ((a.x + b.x) / 2 - bounds.left) / bounds.width,
+      anchorY: ((a.y + b.y) / 2 - bounds.top) / bounds.height,
+    }
+  }
+  const moveGesture = () => {
+    const active = gesture.current
+    if (!active) return
+    const a = touches.current.get(active.ids[0])
+    const b = touches.current.get(active.ids[1])
+    if (!a || !b) return
+    const zoom = p.onZoom
+      ? Math.max(
+          0.5,
+          Math.min(16, (active.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / active.distance),
+        )
+      : p.zoom
+    pendingAnchor.current = {
+      x: active.anchorX,
+      y: active.anchorY,
+      clientX: (a.x + b.x) / 2,
+      clientY: (a.y + b.y) / 2,
+    }
+    if (Math.abs(zoom - p.zoom) < 0.0001) placeAnchor()
+    else p.onZoom?.(zoom)
+  }
+  const finish = (e: ReactPointerEvent<HTMLCanvasElement>, cancelled = false) => {
+    if (e.pointerType === 'touch') touches.current.delete(e.pointerId)
+    if (multitouch.current) {
+      if (touches.current.size >= 2 && gesture.current?.ids.includes(e.pointerId)) beginGesture()
+      if (touches.current.size < 2) gesture.current = null
+      if (touches.current.size === 0) multitouch.current = false
+      return
+    }
+    const active = stroke.current
+    if (!active || active.pointerId !== e.pointerId) return
+    discardStroke()
+    if (cancelled) return
+    if (active.action === 'complete') {
+      const index = active.start[1] * pattern.width + active.start[0]
+      if (!p.focusColor || p.project.cells[index] === p.focusColor) p.onComplete([index])
+    } else if (active.action === 'picker') {
+      const selected = p.project.cells[active.start[1] * pattern.width + active.start[0]]
+      if (selected) p.onPick(selected)
+    } else if (active.action !== 'hand') p.onChange(active.pattern)
+  }
   const down = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return
     e.preventDefault()
+    navigationActive.current = false
     e.currentTarget.focus({ preventScroll: true })
     e.currentTarget.setPointerCapture(e.pointerId)
+    if (e.pointerType === 'touch') {
+      touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (touches.current.size > 1 || multitouch.current) {
+        discardStroke()
+        multitouch.current = true
+        beginGesture()
+        return
+      }
+    }
+    if (stroke.current || multitouch.current) return
     const pos = position(e)
     setCursor(pos)
-    if (p.crafting) {
-      const index = pos[1] * pattern.width + pos[0]
-      if (!p.focusColor || pattern.cells[index] === p.focusColor) p.onComplete([index])
-      return
-    }
-    if (p.tool === 'picker') {
-      const c = pattern.cells[pos[1] * pattern.width + pos[0]]
-      if (c) p.onPick(c)
-      return
-    }
-    const next = p.tool === 'hand' ? p.project : apply(p.project, pos, pos)
+    setTargetMarker(null)
+    const action = p.crafting ? 'complete' : p.tool
+    const edits = action !== 'complete' && action !== 'picker' && action !== 'hand'
+    const next = edits ? apply(p.project, pos, pos) : p.project
     stroke.current = {
+      pointerId: e.pointerId,
+      action,
       start: pos,
       last: pos,
       pattern: next,
@@ -246,19 +411,26 @@ export function BeadCanvas(p: Props) {
       scrollX: viewport.current!.scrollLeft,
       scrollY: viewport.current!.scrollTop,
     }
-    setDraft(next)
+    if (edits) setDraft(next)
   }
   const move = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch' && touches.current.has(e.pointerId)) {
+      touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (multitouch.current) {
+        moveGesture()
+        return
+      }
+    }
     const pos = position(e)
     p.onHover(...pos)
     const s = stroke.current
-    if (!s) return
-    if (p.tool === 'hand') {
+    if (!s || s.pointerId !== e.pointerId) return
+    if (s.action === 'hand') {
       viewport.current!.scrollLeft = s.scrollX - e.clientX + s.panX
       viewport.current!.scrollTop = s.scrollY - e.clientY + s.panY
       return
     }
-    if (p.tool === 'fill' || p.tool === 'picker') return
+    if (s.action === 'fill' || s.action === 'picker' || s.action === 'complete') return
     const shape = p.tool === 'line' || p.tool === 'rectangle'
     const next = apply(shape ? p.project : s.pattern, shape ? s.start : s.last, pos)
     s.pattern = next
@@ -276,6 +448,9 @@ export function BeadCanvas(p: Props) {
     if (moves[e.key]) {
       e.preventDefault()
       const [dx, dy] = moves[e.key]
+      followCursor.current = true
+      navigationActive.current = false
+      setTargetMarker(null)
       setCursor(([x, y]) => [
         Math.max(0, Math.min(pattern.width - 1, x + dx)),
         Math.max(0, Math.min(pattern.height - 1, y + dy)),
@@ -284,15 +459,23 @@ export function BeadCanvas(p: Props) {
     }
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault()
-      if (p.crafting) p.onComplete([cursor[1] * pattern.width + cursor[0]])
-      else if (p.tool === 'picker') {
+      if (p.crafting) {
+        const index = cursor[1] * pattern.width + cursor[0]
+        if (!p.focusColor || p.project.cells[index] === p.focusColor) p.onComplete([index])
+      } else if (p.tool === 'picker') {
         const c = pattern.cells[cursor[1] * pattern.width + cursor[0]]
         if (c) p.onPick(c)
       } else if (p.tool !== 'hand') p.onChange(apply(p.project, cursor, cursor))
     }
   }
   return (
-    <div className="canvas-viewport" ref={viewport}>
+    <div
+      className="canvas-viewport"
+      ref={viewport}
+      onWheel={() => {
+        navigationActive.current = false
+      }}
+    >
       <div className="canvas-center" style={{ minWidth: width + 64, minHeight: height + 64 }}>
         <div className="canvas-frame">
           <span className="ruler-top">{pattern.width} 格</span>
@@ -310,9 +493,9 @@ export function BeadCanvas(p: Props) {
             aria-label={`拼豆画布，${pattern.width}乘${pattern.height}格。方向键移动，空格绘制，当前第${cursor[1] + 1}行第${cursor[0] + 1}列`}
             onPointerDown={down}
             onPointerMove={move}
-            onPointerUp={finish}
-            onPointerCancel={finish}
-            onLostPointerCapture={finish}
+            onPointerUp={(e) => finish(e)}
+            onPointerCancel={(e) => finish(e, true)}
+            onLostPointerCapture={(e) => finish(e, true)}
             onKeyDown={keyboard}
             onFocus={() => setCursor((c) => [...c])}
           />

@@ -190,6 +190,35 @@ describe('local project storage', () => {
   beforeEach(() => vi.stubGlobal('localStorage', new MemoryStorage()))
   afterEach(() => vi.unstubAllGlobals())
 
+  it('refuses to overwrite a draft changed by another tab using the previously read snapshot', () => {
+    const original = fixture()
+    saveDraft(original, null)
+    const edited = { ...original, name: '另一页的新作品', updatedAt: '2026-12-03T00:01:00.000Z' }
+    saveDraft(edited, original)
+    expect(() => saveDraft(original, original)).toThrow(/另一标签页/)
+    expect(loadDraft()).toEqual(edited)
+    // A second tab saving exactly the same document is harmless.
+    expect(() => saveDraft(edited, original)).not.toThrow()
+  })
+
+  it('protects a newer gallery version when an older tab leaves its project', () => {
+    const newer = { ...fixture(), name: '新稿', updatedAt: '2026-12-03T00:01:00.000Z' }
+    saveProject(newer)
+    expect(() => saveProject(fixture())).toThrow(/较新版本/)
+    expect(listProjects()[0]).toEqual(newer)
+  })
+
+  it('allows explicit undo of the last saved gallery version and detects equal-time conflicting edits', () => {
+    const original = fixture()
+    const saved = { ...original, name: '已保存的修改' }
+    saveProject(original, null)
+    saveProject(saved, original)
+    saveProject(original, saved)
+    expect(listProjects()[0]).toEqual(original)
+    expect(() => saveProject({ ...original, name: '过时分支' }, saved)).toThrow(/另一标签页/)
+    expect(listProjects()[0]).toEqual(original)
+  })
+
   it('saves and restores drafts with their completion state', () => {
     expect(loadDraft()).toBeNull()
     saveDraft(fixture())

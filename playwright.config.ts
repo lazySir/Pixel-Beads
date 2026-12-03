@@ -3,6 +3,7 @@ export default defineConfig({
   testDir: './tests',
   testIgnore: 'offline.spec.ts',
   fullyParallel: false,
+  workers: process.env.CI ? 2 : 3,
   use: { baseURL: 'http://127.0.0.1:5173', trace: 'retain-on-failure' },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {

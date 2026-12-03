@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Upload,
   ImagePlus,
@@ -36,6 +36,8 @@ export function SourcePanel({
   onText,
   onCrop,
   onRemap,
+  availableCount,
+  onAvailableColors,
 }: {
   palettes: Palette[]
   paletteId: string
@@ -55,16 +57,30 @@ export function SourcePanel({
   onText: () => void
   onCrop: () => void
   onRemap: () => void
+  availableCount?: number
+  onAvailableColors?: () => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [locked, setLocked] = useState(true)
+  const [dimensions, setDimensions] = useState({
+    width: String(options.width),
+    height: String(options.height),
+  })
+  useEffect(() => {
+    setDimensions({ width: String(options.width), height: String(options.height) })
+  }, [options.width, options.height])
   const patch = (key: keyof ConvertOptions, value: number | boolean) =>
     onOptions({ ...options, [key]: value })
-  const dimension = (key: 'width' | 'height', value: number) => {
-    const size = Math.max(8, Math.min(128, Math.round(value) || 8))
+  const dimension = (key: 'width' | 'height') => {
+    const value = dimensions[key].trim()
+    if (!value || !Number.isFinite(Number(value))) {
+      setDimensions((current) => ({ ...current, [key]: String(options[key]) }))
+      return
+    }
+    const size = Math.max(8, Math.min(128, Math.round(Number(value))))
     const other = key === 'width' ? 'height' : 'width'
-    onOptions({
+    const next = {
       ...options,
       [key]: size,
       ...(locked
@@ -72,7 +88,9 @@ export function SourcePanel({
             [other]: Math.max(8, Math.min(128, Math.round((size / options[key]) * options[other]))),
           }
         : {}),
-    })
+    }
+    setDimensions({ width: String(next.width), height: String(next.height) })
+    if (next.width !== options.width || next.height !== options.height) onOptions(next)
   }
   return (
     <aside className="panel source-panel" aria-label="图纸设置">
@@ -162,8 +180,15 @@ export function SourcePanel({
             type="number"
             min={8}
             max={128}
-            value={options.width}
-            onChange={(e) => dimension('width', Number(e.target.value))}
+            value={dimensions.width}
+            onChange={(e) => setDimensions((current) => ({ ...current, width: e.target.value }))}
+            onBlur={() => dimension('width')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                dimension('width')
+              }
+            }}
           />
         </label>
         <button
@@ -180,8 +205,15 @@ export function SourcePanel({
             type="number"
             min={8}
             max={128}
-            value={options.height}
-            onChange={(e) => dimension('height', Number(e.target.value))}
+            value={dimensions.height}
+            onChange={(e) => setDimensions((current) => ({ ...current, height: e.target.value }))}
+            onBlur={() => dimension('height')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                dimension('height')
+              }
+            }}
           />
         </label>
       </div>
@@ -198,6 +230,13 @@ export function SourcePanel({
         </select>
         <ChevronDown size={15} />
       </div>
+      {onAvailableColors && (
+        <button className="remap-button" onClick={onAvailableColors}>
+          <Paintbrush size={12} />
+          可用豆色 {availableCount ?? palettes.find((p) => p.id === paletteId)?.colors.length ?? 0}/
+          {palettes.find((p) => p.id === paletteId)?.colors.length ?? 0}
+        </button>
+      )}
       <button className="remap-button" onClick={onRemap}>
         <Paintbrush size={12} />
         将当前图纸匹配到此色卡

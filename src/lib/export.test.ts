@@ -23,17 +23,23 @@ function fixture(): Project {
 }
 
 describe('safe export text', () => {
-  it('constrains long printed color IDs to the width of one grid cell', () => {
+  it('prints short readable symbols with a legend for long color IDs', () => {
     const project = fixture()
     project.palette[0].id = 'CMX6XRZ1J'
     project.cells = project.cells.map((id) => (id === 'A01' ? 'CMX6XRZ1J' : id))
     const html = buildPrintHTML(project)
-    const labels = html.match(/<text[^>]*>CMX6XRZ1J<\/text>/g)!
-    expect(labels).toHaveLength(2)
-    for (const label of labels) {
-      expect(label).toContain('textLength="22"')
-      expect(label).toContain('lengthAdjust="spacingAndGlyphs"')
-    }
+    expect(html).toContain('CMX6XRZ1J')
+    expect(html).not.toMatch(/<text[^>]*>CMX6XRZ1J<\/text>/)
+    expect(html.match(/data-cell="[01]"[^>]*data-symbol="1"/g)).toHaveLength(2)
+    expect(html).not.toContain('textLength=')
+    expect(html).toContain('符号')
+  })
+
+  it('prints optional completion marks and remaining quantities', () => {
+    const html = buildPrintHTML({ ...fixture(), completed: [0] }, { showCompleted: true })
+    expect(html.match(/data-completed="true"/g)).toHaveLength(1)
+    expect(html).toContain('待拼 2')
+    expect(html).toContain('剩余')
   })
 
   it('carries MARD source and license attribution in SVG, CSV and print output', () => {

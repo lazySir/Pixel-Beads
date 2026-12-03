@@ -15,10 +15,7 @@ async function exportProject(page: Page): Promise<Project> {
 }
 
 async function setRange(locator: Locator, value: number): Promise<void> {
-  const minimum = Number(await locator.getAttribute('min'))
-  await locator.focus()
-  await locator.press('Home')
-  for (let step = minimum; step < value; step++) await locator.press('ArrowRight')
+  await locator.fill(String(value))
   await expect(locator).toHaveValue(String(value))
 }
 

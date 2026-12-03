@@ -1,6 +1,11 @@
 import type { BeadColor, Project, RenderMode } from '../types'
 import { parseProject } from './storage'
 import { attributionLines } from './attribution'
+import { buildChartSVG, chartData, chartGrid, chartBoardRange, chartContrast } from './chartExport'
+import type { ChartExportOptions } from './chartExport'
+
+export { buildChartSVG } from './chartExport'
+export type { ChartExportOptions } from './chartExport'
 
 const escapeXML = (value: string): string =>
   value.replace(
@@ -61,6 +66,48 @@ export function buildSVG(input: Project): string {
 
 export function exportSVG(project: Project): void {
   downloadFile(buildSVG(project), `${filename(project.name)}.svg`, 'image/svg+xml;charset=utf-8')
+}
+
+export function exportChartSVG(project: Project, options: ChartExportOptions = {}): void {
+  downloadFile(
+    buildChartSVG(project, options),
+    `${filename(project.name)}-加工图.svg`,
+    'image/svg+xml;charset=utf-8',
+  )
+}
+
+export async function exportChartPNG(
+  project: Project,
+  options: ChartExportOptions = {},
+): Promise<void> {
+  const svg = buildChartSVG(project, options)
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
+  try {
+    const image = new Image()
+    image.decoding = 'async'
+    const loaded = new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve()
+      image.onerror = () => reject(new Error('加工图渲染失败，请尝试导出 SVG。'))
+    })
+    image.src = url
+    await loaded
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('当前浏览器无法生成 PNG，请尝试导出 SVG。')
+    context.drawImage(image, 0, 0)
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(
+        (value) =>
+          value ? resolve(value) : reject(new Error('加工图 PNG 生成失败，请尝试导出 SVG。')),
+        'image/png',
+      ),
+    )
+    downloadFile(blob, `${filename(project.name)}-加工图.png`)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 function csvText(value: string): string {
@@ -196,73 +243,34 @@ export async function exportPNG(input: Project, mode: RenderMode = 'beads'): Pro
   downloadFile(blob, `${filename(project.name)}.png`)
 }
 
-function boardSVG(project: Project, startX: number, startY: number): string {
-  const width = Math.min(29, project.width - startX)
-  const height = Math.min(29, project.height - startY)
-  const cell = 24
-  const offset = 30
-  const colors = new Map(project.palette.map((color) => [color.id, color]))
-  const fragments: string[] = []
-  for (let x = 0; x < width; x++)
-    fragments.push(
-      `<text x="${offset + (x + 0.5) * cell}" y="19" text-anchor="middle" font-size="9">${startX + x + 1}</text>`,
-    )
-  for (let y = 0; y < height; y++) {
-    fragments.push(
-      `<text x="20" y="${offset + (y + 0.5) * cell + 3}" text-anchor="end" font-size="9">${startY + y + 1}</text>`,
-    )
-    for (let x = 0; x < width; x++) {
-      const id = project.cells[(startY + y) * project.width + startX + x]
-      const left = offset + x * cell
-      const top = offset + y * cell
-      fragments.push(
-        `<rect x="${left}" y="${top}" width="${cell}" height="${cell}" fill="${id ? colors.get(id)!.hex : '#FFFFFF'}" stroke="#777" stroke-width="0.5"/>`,
-      )
-      if (id)
-        fragments.push(
-          `<text x="${left + cell / 2}" y="${top + cell / 2 + 2.8}" text-anchor="middle" font-size="${id.length > 4 ? 6 : 8}"${id.length > 4 ? ' textLength="22" lengthAdjust="spacingAndGlyphs"' : ''} fill="${contrastColor(colors.get(id)!.hex)}">${escapeXML(id)}</text>`,
-        )
-    }
-  }
-  // A fixed 29-cell viewBox keeps partial boards at the same printed scale.
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${offset + 29 * cell} ${offset + 29 * cell}" role="img" aria-label="坐标图纸" style="display:block;width:100%;font-family:Arial,sans-serif">${fragments.join('')}</svg>`
-}
-
-export function buildPrintHTML(input: Project): string {
-  const project = safeProject(input)
-  const counts = materials(project)
-  const total = counts.reduce((sum, entry) => sum + entry.count, 0)
-  const columns = Math.ceil(project.width / 29)
-  const rows = Math.ceil(project.height / 29)
+export function buildPrintHTML(input: Project, options: ChartExportOptions = {}): string {
+  const data = chartData(input)
+  const { project, materials: counts, total, boards } = data
   const sections: string[] = []
   const attribution = attributionLines(project)
     .map((line) => `<p class="note attribution">${escapeXML(line)}</p>`)
     .join('')
   const materialRows = counts
     .map(
-      ({ color, count }) =>
-        `<tr><td><span class="swatch" style="background:${color.hex}"></span>${escapeXML(color.id)}</td><td>${escapeXML(color.name)}</td><td>${count}</td></tr>`,
+      ({ color, symbol, count, completed, remaining }) =>
+        `<tr><td><span class="symbol" style="background:${color.hex};color:${chartContrast(color.hex)}">${symbol}</span></td><td>${escapeXML(color.id)}</td><td>${escapeXML(color.name)}</td><td>${count}</td><td>${completed}</td><td>${remaining}</td></tr>`,
     )
     .join('')
   sections.push(
-    `<section class="materials"><div class="eyebrow">PIXEL BEADS · 材料清单</div><h1>${escapeXML(project.name)}</h1><p>${project.width} × ${project.height} 格 · 共 ${total} 颗 · ${counts.length} 色 · ${project.beadSize} mm 拼豆</p><p>成品参考尺寸 ${((project.width * project.beadSize) / 10).toFixed(1)} × ${((project.height * project.beadSize) / 10).toFixed(1)} cm · 29 × 29 格底板 ${columns * rows} 块</p><p class="note">按页眉的行列范围拼接底板。每页图纸包含全局坐标和色号；空白格不放豆。屏幕与打印颜色仅供参考，请以实物色卡为准。</p>${attribution}<table><thead><tr><th>色号</th><th>颜色</th><th>数量（颗）</th></tr></thead><tbody>${materialRows || '<tr><td colspan="3">当前图纸为空白</td></tr>'}</tbody></table></section>`,
+    `<section class="materials"><div class="eyebrow">PIXEL BEADS · 材料清单</div><h1>${escapeXML(project.name)}</h1><p>${project.width} × ${project.height} 格 · 共 ${total} 颗 · 已完成 ${project.completed.length} · 待拼 ${total - project.completed.length} · ${counts.length} 色 · ${project.beadSize} mm 拼豆</p><p>成品参考尺寸 ${((project.width * project.beadSize) / 10).toFixed(1)} × ${((project.height * project.beadSize) / 10).toFixed(1)} cm · 29 × 29 格底板 ${boards.length} 块</p><p class="note">按页眉的行列范围拼接底板。格内数字为本表符号，请按对应完整色号选豆；空白格不放豆。每 5 格加粗。${options.showCompleted ? '圆圈对勾表示已完成。' : ''}屏幕与打印颜色仅供参考，请以实物色卡为准。</p>${options.focusColor && data.byId.has(options.focusColor) ? `<p class="note">聚焦色号 ${escapeXML(options.focusColor)}，其余颜色淡化。</p>` : ''}${attribution}<table class="material-table"><colgroup><col style="width:8%"><col style="width:27%"><col style="width:35%"><col style="width:10%"><col style="width:10%"><col style="width:10%"></colgroup><thead><tr><th>符号</th><th>完整色号</th><th>颜色</th><th>总量</th><th>完成</th><th>剩余</th></tr></thead><tbody>${materialRows || '<tr><td colspan="6">当前图纸为空白</td></tr>'}</tbody></table><h2>底板用量与拼接位置</h2><table><colgroup><col style="width:18%"><col style="width:42%"><col style="width:20%"><col style="width:20%"></colgroup><thead><tr><th>底板</th><th>全局坐标</th><th>总量</th><th>剩余</th></tr></thead><tbody>${boards.map((board) => `<tr><td>${board.number} · ${board.row} 行 ${board.column} 列</td><td>${chartBoardRange(board)}</td><td>${board.count}</td><td>${board.remaining}</td></tr>`).join('')}</tbody></table></section>`,
   )
-  let page = 0
-  for (let by = 0; by < rows; by++) {
-    for (let bx = 0; bx < columns; bx++) {
-      const startX = bx * 29
-      const startY = by * 29
-      page++
-      sections.push(
-        `<section class="board"><div class="eyebrow">PIXEL BEADS · 拼制图纸</div><h2>${escapeXML(project.name)}</h2><div class="page-meta"><span>底板 ${page} / ${columns * rows} · 第 ${by + 1} 行，第 ${bx + 1} 列</span><span>列 ${startX + 1}–${Math.min(startX + 29, project.width)} · 行 ${startY + 1}–${Math.min(startY + 29, project.height)}</span></div>${boardSVG(project, startX, startY)}<p class="note">按色号选豆 · 空白格留空 · 图纸已缩放，非实物尺寸</p></section>`,
-      )
-    }
+  for (const board of boards) {
+    // Every board has the same 29-cell viewBox, including the partial edge boards.
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 752 752" role="img" aria-label="四边全局坐标拼制图纸" style="display:block;width:100%;font-family:Arial,Microsoft YaHei,sans-serif">${chartGrid(data, options, board, 24, 28)}</svg>`
+    sections.push(
+      `<section class="board"><div class="eyebrow">PIXEL BEADS · 拼制图纸</div><h2>${escapeXML(project.name)}</h2><div class="page-meta"><span>底板 ${board.number} / ${boards.length} · 第 ${board.row} 行，第 ${board.column} 列</span><span>${chartBoardRange(board)}</span></div><p class="board-count">本板共 ${board.count} 颗 · 已完成 ${board.completed} · 剩余 ${board.remaining}</p>${svg}<p class="note">按图例符号核对完整色号 · 空白格留空 · 图纸已缩放，非实物尺寸${options.showCompleted ? ' · 圆圈对勾为已完成' : ''}</p></section>`,
+    )
   }
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeXML(project.name)} - 拼豆图纸</title><style>@page{size:A4 portrait;margin:12mm}*{box-sizing:border-box}body{margin:0;color:#29251f;font-family:Arial,"Microsoft YaHei",sans-serif;font-size:12px;-webkit-print-color-adjust:exact;print-color-adjust:exact}h1{font-size:26px;margin:12px 0}h2{font-size:20px;margin:10px 0}.eyebrow{font-size:10px;letter-spacing:2px;color:#756c60}.materials{break-after:page;page-break-after:always}table{border-collapse:collapse;width:100%;margin-top:18px}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}td,th{text-align:left;padding:7px 10px;border-bottom:1px solid #ddd}th{background:#f3efe8}.swatch{display:inline-block;width:12px;height:12px;border:1px solid #888;margin-right:8px;vertical-align:middle}.board{break-before:page;page-break-before:always;break-inside:avoid;page-break-inside:avoid}.page-meta{display:flex;justify-content:space-between;gap:12px;margin-bottom:14px;font-size:11px}.note{font-size:10px;color:#6d665d;line-height:1.7}.attribution{overflow-wrap:anywhere;margin:3px 0}.print-help{padding:12px;background:#fff3db;margin-bottom:20px}@media screen{body{max-width:800px;margin:24px auto;padding:20px}.board{margin-top:40px}}@media print{.print-help{display:none}}</style></head><body><div class="print-help">打印准备完成。若打印对话框未出现，请按 Ctrl / ⌘ + P。建议选择 A4 纸张并开启背景图形。</div>${sections.join('')}</body></html>`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeXML(project.name)} - 拼豆图纸</title><style>@page{size:A4 portrait;margin:12mm}*{box-sizing:border-box}body{margin:0;color:#29251f;font-family:Arial,"Microsoft YaHei",sans-serif;font-size:12px;-webkit-print-color-adjust:exact;print-color-adjust:exact;overflow-wrap:anywhere}h1{font-size:26px;margin:12px 0}h2{font-size:20px;margin:10px 0}.eyebrow{font-size:10px;letter-spacing:2px;color:#756c60}.materials{break-after:page;page-break-after:always}table{border-collapse:collapse;table-layout:fixed;width:100%;margin-top:18px}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}td,th{text-align:left;padding:7px 6px;border-bottom:1px solid #ddd;overflow-wrap:anywhere;vertical-align:top}th{background:#f3efe8}.symbol{display:inline-flex;align-items:center;justify-content:center;min-width:27px;height:25px;border:1px solid #888;border-radius:3px;font-size:12px;font-weight:bold}.board{break-before:page;page-break-before:always;break-inside:avoid;page-break-inside:avoid}.board h2{font-size:16px;line-height:1.25}.page-meta{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px;font-size:11px}.board-count{margin:0 0 8px;font-size:11px}.note{font-size:10px;color:#6d665d;line-height:1.7}.attribution{margin:3px 0}.print-help{padding:12px;background:#fff3db;margin-bottom:20px}@media screen{body{max-width:800px;margin:24px auto;padding:20px}.board{margin-top:40px}}@media print{.print-help{display:none}}</style></head><body><div class="print-help">打印准备完成。若打印对话框未出现，请按 Ctrl / ⌘ + P。建议选择 A4 纸张并开启背景图形。</div>${sections.join('')}</body></html>`
 }
 
-export function printProject(input: Project): void {
-  const html = buildPrintHTML(input)
+export function printProject(input: Project, options: ChartExportOptions = {}): void {
+  const html = buildPrintHTML(input, options)
   const popup = window.open('', '_blank')
   if (!popup) throw new Error('打印窗口被浏览器拦截，请允许本站弹出窗口后重试。')
   popup.opener = null

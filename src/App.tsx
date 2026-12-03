@@ -62,8 +62,17 @@ import {
   saveDraft,
   saveProject,
   serializeProject,
+  DraftConflictError,
 } from './lib/storage'
-import { downloadFile, exportCSV, exportPNG, exportSVG, printProject } from './lib/export'
+import {
+  downloadFile,
+  exportCSV,
+  exportPNG,
+  exportSVG,
+  printProject,
+  exportChartPNG,
+  exportChartSVG,
+} from './lib/export'
 import { loadImageFile, imageToData } from './lib/image'
 import { useHistory } from './hooks/history'
 import { remapPalette, removeIsolatedCells, cropImageData } from './core/enhance'
@@ -74,6 +83,9 @@ import { SourcePanel } from './components/SourcePanel'
 import { PalettePanel } from './components/PalettePanel'
 import { PatternPreview } from './components/PatternPreview'
 import { Modal } from './components/Modal'
+import { AvailableColors } from './components/AvailableColors'
+import { availableColors, readAvailability, saveAvailability } from './lib/availableColors'
+import { CraftNavigator } from './components/CraftNavigator'
 
 const defaults: ConvertOptions = {
   width: 32,
@@ -96,13 +108,18 @@ const tools: { id: Tool; name: string; key: string; icon: typeof Pencil }[] = [
   { id: 'hand', name: '拖动画布', key: 'H', icon: Hand },
 ]
 type Page = 'studio' | 'gallery' | 'library' | 'guide'
-type Dialog = 'export' | 'new' | 'help' | 'replace' | 'color' | 'text' | 'crop' | 'clean' | null
+type Dialog =
+  'export' | 'new' | 'help' | 'replace' | 'color' | 'text' | 'crop' | 'clean' | 'available' | null
 
 export default function App() {
   const startupError = useRef('')
+  const draftBase = useRef<Project | null>(null)
+  const galleryBase = useRef(new Map<string, Project>())
   const history = useHistory<Project>(() => {
     try {
       const draft = loadDraft()
+      draftBase.current = draft
+      listProjects().forEach((p) => galleryBase.current.set(p.id, p))
       if (draft) return draft
     } catch (e) {
       startupError.current = String(e)
@@ -124,8 +141,19 @@ export default function App() {
   const [mirror, setMirror] = useState(false)
   const [crafting, setCrafting] = useState(false)
   const [focusColor, setFocusColor] = useState<string | null>(null)
-  const [options, setOptions] = useState<ConvertOptions>(defaults)
-  const [paletteId, setPaletteId] = useState(PALETTES[0].id)
+  const [options, setOptions] = useState<ConvertOptions>({
+    ...defaults,
+    width: project.width,
+    height: project.height,
+  })
+  const [paletteId, setPaletteId] = useState(
+    PALETTES.some((p) => p.id === project.paletteId) ? project.paletteId : PALETTES[0].id,
+  )
+  const [availability, setAvailability] = useState(readAvailability)
+  const [saveConflict, setSaveConflict] = useState(false)
+  const [navigationTarget, setNavigationTarget] = useState<{ index: number; token: number }>()
+  const [exportCompleted, setExportCompleted] = useState(false)
+  const [exportFocus, setExportFocus] = useState(false)
   const [source, setSource] = useState<{ data: ImageData; url: string; name: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState('正在保存…')
@@ -151,6 +179,7 @@ export default function App() {
   const [online, setOnline] = useState(navigator.onLine)
   const fileInput = useRef<HTMLInputElement>(null)
   const worker = useRef<Worker | null>(null)
+  const conversionCancel = useRef<(() => void) | null>(null)
   const imageRequest = useRef(0)
   const currentProject = useRef(project)
   currentProject.current = project
@@ -159,6 +188,24 @@ export default function App() {
   const total = counts.reduce((sum, c) => sum + c.count, 0)
   const activeColor = project.palette.find((c) => c.id === color) || project.palette[0]
   const palette = PALETTES.find((p) => p.id === paletteId) || PALETTES[0]
+  const candidates = useMemo(() => availableColors(palette, availability), [palette, availability])
+  const cancelConversion = useCallback(() => {
+    conversionCancel.current?.()
+    conversionCancel.current = null
+  }, [])
+  const persistDraft = useCallback((next: Project) => {
+    saveDraft(next, draftBase.current)
+    draftBase.current = next
+    setSaveConflict(false)
+  }, [])
+  const persistProject = useCallback((next: Project) => {
+    saveProject(next, galleryBase.current.get(next.id) ?? null)
+    galleryBase.current.set(next.id, next)
+  }, [])
+
+  useEffect(() => {
+    cancelConversion()
+  }, [project, source, options, paletteId, availability, cancelConversion])
 
   useEffect(() => {
     if (!toast) return
@@ -186,21 +233,22 @@ export default function App() {
     setSaved('正在保存…')
     const timer = setTimeout(() => {
       try {
-        saveDraft(project)
+        persistDraft(project)
         setSaved('已自动保存')
       } catch (e) {
+        if (e instanceof DraftConflictError) setSaveConflict(true)
         setSaved('保存失败，请导出备份')
         notice(e instanceof Error ? e.message : '本地存储不可用，请导出项目文件备份。')
       }
     }, 500)
     return () => clearTimeout(timer)
-  }, [project, notice])
+  }, [project, notice, persistDraft])
   useEffect(() => {
     const persist = () => {
       try {
-        saveDraft(currentProject.current)
-      } catch {
-        /* The persistent save status already explains recovery. */
+        persistDraft(currentProject.current)
+      } catch (e) {
+        if (e instanceof DraftConflictError) setSaveConflict(true)
       }
     }
     addEventListener('pagehide', persist)
@@ -208,7 +256,27 @@ export default function App() {
       persist()
       removeEventListener('pagehide', persist)
       worker.current?.terminate()
+      conversionCancel.current?.()
     }
+  }, [persistDraft])
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key !== 'pixel-beads:draft:v1') return
+      try {
+        const next = loadDraft()
+        if (
+          (next ? serializeProject(next) : null) !==
+          (draftBase.current ? serializeProject(draftBase.current) : null)
+        ) {
+          setSaveConflict(true)
+          setSaved('另一标签页有新存稿')
+        }
+      } catch {
+        /* The next save will report unavailable storage. */
+      }
+    }
+    addEventListener('storage', changed)
+    return () => removeEventListener('storage', changed)
   }, [])
   useEffect(() => {
     if (startupError.current) notice('上次存稿暂时无法读取，你仍可创作并导出备份。')
@@ -216,6 +284,9 @@ export default function App() {
   useEffect(() => {
     if (!project.palette.some((c) => c.id === color)) setColor(project.palette[0].id)
   }, [project.palette, color])
+  useEffect(() => {
+    if (focusColor && !project.palette.some((c) => c.id === focusColor)) setFocusColor(null)
+  }, [project.palette, focusColor])
 
   const changePattern = useCallback(
     (pattern: Pattern) => {
@@ -242,19 +313,29 @@ export default function App() {
   )
   const save = useCallback(() => {
     try {
-      saveProject(currentProject.current)
-      saveDraft(currentProject.current)
+      if (saveConflict) throw new DraftConflictError()
+      persistDraft(currentProject.current)
+      persistProject(currentProject.current)
       setSaved('已自动保存')
       notice('作品已收藏到「我的作品」，随时回来继续。')
     } catch (e) {
+      if (e instanceof DraftConflictError) setSaveConflict(true)
       notice(e instanceof Error ? e.message : '保存失败，请导出项目备份。')
     }
-  }, [notice])
+  }, [notice, persistDraft, persistProject, saveConflict])
   const beginProject = (next: Project) => {
+    cancelConversion()
+    imageRequest.current++
+    if (saveConflict) {
+      notice('另一标签页有新存稿，请先另存本页副本，再切换作品。')
+      return false
+    }
     if (next.id === currentProject.current.id) next = currentProject.current
     try {
-      saveProject(currentProject.current)
+      persistDraft(currentProject.current)
+      persistProject(currentProject.current)
     } catch (e) {
+      if (e instanceof DraftConflictError) setSaveConflict(true)
       notice(e instanceof Error ? e.message : '旧作品保存失败，请先导出备份。')
       return false
     }
@@ -262,11 +343,13 @@ export default function App() {
     setCrafting(false)
     setFocusColor(null)
     setZoom(1)
+    setNavigationTarget(undefined)
     setPage('studio')
     setMobileTab('canvas')
     setColor(next.palette[0].id)
     setDialog(null)
     setOptions((o) => ({ ...o, width: next.width, height: next.height }))
+    setPaletteId(PALETTES.some((p) => p.id === next.paletteId) ? next.paletteId : PALETTES[0].id)
     return true
   }
   const useTemplate = (template: Template) => {
@@ -276,7 +359,11 @@ export default function App() {
   const showPage = (next: Page) => {
     if (next === 'library') {
       try {
-        setLibrary(listProjects())
+        const savedProjects = listProjects()
+        savedProjects.forEach((p) => {
+          if (!galleryBase.current.has(p.id)) galleryBase.current.set(p.id, p)
+        })
+        setLibrary(savedProjects)
       } catch (e) {
         notice(e instanceof Error ? e.message : '作品列表读取失败。')
       }
@@ -308,6 +395,7 @@ export default function App() {
       updatedAt: projectModifiedAt(previous),
     }))
   const onFile = async (file: File) => {
+    cancelConversion()
     const request = ++imageRequest.current
     try {
       const image = await loadImageFile(file)
@@ -330,44 +418,62 @@ export default function App() {
   }
   const convert = () => {
     if (!source || busy) return
-    setBusy(true)
-    worker.current?.terminate()
-    const nextWorker = new Worker(new URL('./workers/convert.worker.ts', import.meta.url), {
-      type: 'module',
-    })
-    worker.current = nextWorker
+    if (saveConflict) {
+      notice('请先处理另一标签页的新存稿，再生成图纸。')
+      return
+    }
+    cancelConversion()
+    const original = currentProject.current
+    let active = true
+    let timeout: number | undefined
+    let nextWorker: Worker | undefined
     const finish = () => {
+      active = false
       clearTimeout(timeout)
+      nextWorker?.terminate()
+      worker.current = null
+      conversionCancel.current = null
       setBusy(false)
-      nextWorker.terminate()
-      if (worker.current === nextWorker) worker.current = null
     }
-    const timeout = window.setTimeout(() => {
-      finish()
-      notice('转换耗时过长，请降低图纸尺寸后重试。')
-    }, 30000)
-    nextWorker.onmessage = (e) => {
-      finish()
-      if (e.data.error) {
-        notice(e.data.error)
-        return
+    try {
+      setBusy(true)
+      nextWorker = new Worker(new URL('./workers/convert.worker.ts', import.meta.url), {
+        type: 'module',
+      })
+      worker.current = nextWorker
+      conversionCancel.current = finish
+      timeout = window.setTimeout(() => {
+        finish()
+        notice('转换耗时过长，请降低图纸尺寸后重试。')
+      }, 30000)
+      nextWorker.onmessage = (event) => {
+        if (!active || currentProject.current !== original) return
+        finish()
+        if (event.data.error) {
+          notice(event.data.error)
+          return
+        }
+        try {
+          const next = createProject(
+            { ...event.data.pattern, palette: palette.colors },
+            source.name.replace(/\.[^.]+$/, '').slice(0, 100),
+            palette.id,
+          )
+          if (beginProject(next)) notice(`图纸生成完成，使用 ${countColors(next).length} 种颜色。`)
+        } catch (e) {
+          notice(e instanceof Error ? e.message : '无法创建图纸，请重试。')
+        }
       }
-      try {
-        const next = createProject(
-          e.data.pattern,
-          source.name.replace(/\.[^.]+$/, '').slice(0, 100),
-          palette.id,
-        )
-        if (beginProject(next)) notice(`图纸生成完成，使用 ${countColors(next).length} 种颜色。`)
-      } catch (e) {
-        notice(e instanceof Error ? e.message : '无法创建图纸，请重试。')
+      nextWorker.onerror = () => {
+        if (!active) return
+        finish()
+        notice('转换失败，请刷新页面后重试，作品已留在本地。')
       }
-    }
-    nextWorker.onerror = () => {
+      nextWorker.postMessage({ image: source.data, palette: candidates, options })
+    } catch {
       finish()
-      notice('转换失败，请刷新页面后重试，作品已留在本地。')
+      notice('转换无法启动，请刷新页面后重试，或继续手动创作。')
     }
-    nextWorker.postMessage({ image: source.data, palette: palette.colors, options })
   }
   const importProject = async (file: File) => {
     try {
@@ -380,6 +486,12 @@ export default function App() {
   }
   const doExport = async (kind: string) => {
     try {
+      const chartOptions = {
+        showCompleted: exportCompleted,
+        focusColor: exportFocus ? focusColor : null,
+      }
+      if (kind === 'chart-png') await exportChartPNG(project, chartOptions)
+      if (kind === 'chart-svg') exportChartSVG(project, chartOptions)
       if (kind === 'png') await exportPNG(project, mode)
       if (kind === 'svg') exportSVG(project)
       if (kind === 'csv') exportCSV(project)
@@ -390,7 +502,7 @@ export default function App() {
           'application/json',
         )
       if (kind === 'print') {
-        printProject(project)
+        printProject(project, chartOptions)
         notice('打印预览已打开，可在打印窗口选择「另存为 PDF」。')
         return
       }
@@ -426,7 +538,7 @@ export default function App() {
       const matched = tools.find((t) => t.key.toLowerCase() === e.key.toLowerCase())
       if (matched && !crafting) setTool(matched.id)
       if (e.key.toLowerCase() === 'g') setGrid((v) => !v)
-      if (e.key === '+' || e.key === '=') setZoom((v) => Math.min(4, v + 0.25))
+      if (e.key === '+' || e.key === '=') setZoom((v) => Math.min(16, v + 0.25))
       if (e.key === '-') setZoom((v) => Math.max(0.5, v - 0.25))
       if (e.key === '0') setZoom(1)
       if (e.key === '?') setDialog('help')
@@ -499,6 +611,52 @@ export default function App() {
         </div>
       </header>
       <main id="main">
+        {saveConflict && (
+          <div className="save-conflict" role="alert">
+            <div>
+              <strong>另一标签页已更新存稿</strong>
+              <p>本页作品仍在，另存副本后可继续编辑；另一页的新稿会保留到「我的作品」。</p>
+            </div>
+            <button
+              className="button secondary"
+              onClick={() => {
+                try {
+                  const latest = loadDraft()
+                  if (latest) {
+                    const savedVersion = listProjects().find((p) => p.id === latest.id)
+                    const backup =
+                      savedVersion && serializeProject(savedVersion) !== serializeProject(latest)
+                        ? copyProject(
+                            latest,
+                            safeDisplayName(latest.name, '未命名作品', 108) + ' · 另一页存稿',
+                          )
+                        : latest
+                    saveProject(backup, savedVersion?.id === backup.id ? savedVersion : null)
+                    galleryBase.current.set(backup.id, backup)
+                  }
+                  const copy = copyProject(
+                    currentProject.current,
+                    safeDisplayName(currentProject.current.name, '未命名作品', 114) + ' · 副本',
+                  )
+                  saveProject(copy)
+                  galleryBase.current.set(copy.id, copy)
+                  saveDraft(copy, latest)
+                  draftBase.current = copy
+                  setSaveConflict(false)
+                  history.reset(copy)
+                  notice('两份作品都已保留，可在「我的作品」查看。')
+                } catch (e) {
+                  notice(e instanceof Error ? e.message : '保存失败，请导出本页备份。')
+                }
+              }}
+            >
+              本页另存为副本
+            </button>
+            <button className="text-button" onClick={() => void doExport('json')}>
+              导出本页备份
+            </button>
+          </div>
+        )}
         {page === 'studio' ? (
           <>
             <section className="page-intro">
@@ -546,9 +704,17 @@ export default function App() {
               <SourcePanel
                 palettes={PALETTES}
                 paletteId={paletteId}
-                onPalette={setPaletteId}
+                onPalette={(id) => {
+                  cancelConversion()
+                  setPaletteId(id)
+                }}
                 options={options}
-                onOptions={setOptions}
+                onOptions={(next) => {
+                  cancelConversion()
+                  setOptions(next)
+                }}
+                availableCount={candidates.length}
+                onAvailableColors={() => setDialog('available')}
                 image={source?.url || null}
                 imageName={source?.name || ''}
                 onFile={onFile}
@@ -562,15 +728,17 @@ export default function App() {
                 onText={() => setDialog('text')}
                 onCrop={() => setDialog('crop')}
                 onRemap={() => {
-                  const pattern = remapPalette(project, palette.colors)
+                  cancelConversion()
+                  const pattern = remapPalette(project, candidates, options.maxColors)
                   history.update((p) => ({
                     ...p,
                     ...pattern,
+                    palette: palette.colors,
                     paletteId: palette.id,
                     completed: [],
                     updatedAt: projectModifiedAt(p),
                   }))
-                  notice('图纸已匹配到 ' + palette.name + '，可撤销恢复。')
+                  notice('图纸已使用可用豆色匹配到 ' + palette.name + '，可撤销恢复。')
                 }}
               />
               <section
@@ -701,6 +869,8 @@ export default function App() {
                   grid={grid}
                   boards={boards}
                   zoom={zoom}
+                  onZoom={setZoom}
+                  navigationTarget={navigationTarget}
                   brush={brush}
                   mirror={mirror}
                   crafting={crafting}
@@ -733,8 +903,8 @@ export default function App() {
                     <button
                       className="icon-button"
                       aria-label="放大"
-                      disabled={zoom >= 4}
-                      onClick={() => setZoom((z) => Math.min(4, z + 0.25))}
+                      disabled={zoom >= 16}
+                      onClick={() => setZoom((z) => Math.min(16, z + 0.25))}
                     >
                       <ZoomIn size={16} />
                     </button>
@@ -854,6 +1024,37 @@ export default function App() {
                 </div>
               </section>
               <PalettePanel
+                navigator={
+                  <CraftNavigator
+                    project={project}
+                    focusColor={focusColor}
+                    onLocate={(index) => {
+                      setMobileTab('canvas')
+                      setZoom((z) => Math.max(z, 8))
+                      setNavigationTarget((previous) => ({
+                        index,
+                        token: (previous?.token ?? 0) + 1,
+                      }))
+                      setHover([index % project.width, Math.floor(index / project.width)])
+                    }}
+                    onMark={(indices) =>
+                      history.update((previous) => ({
+                        ...previous,
+                        completed: [
+                          ...new Set([
+                            ...previous.completed,
+                            ...indices.filter(
+                              (i) =>
+                                previous.cells[i] &&
+                                (!focusColor || previous.cells[i] === focusColor),
+                            ),
+                          ]),
+                        ],
+                        updatedAt: projectModifiedAt(previous),
+                      }))
+                    }
+                  />
+                }
                 project={project}
                 counts={counts}
                 selected={activeColor.id}
@@ -983,7 +1184,13 @@ export default function App() {
               <div className="template-grid library-grid">
                 {library.map((p) => (
                   <article className="template-card" key={p.id}>
-                    <button className="template-art" onClick={() => beginProject(p)}>
+                    <button
+                      className="template-art"
+                      onClick={() => {
+                        galleryBase.current.set(p.id, p)
+                        beginProject(p)
+                      }}
+                    >
                       <PatternPreview pattern={p} label={p.name} />
                       <span className="template-start">
                         继续创作 <ArrowRight size={16} />
@@ -996,7 +1203,12 @@ export default function App() {
                         {new Date(p.updatedAt).toLocaleDateString('zh-CN')}
                       </p>
                       <div className="library-actions">
-                        <button onClick={() => beginProject(p)}>
+                        <button
+                          onClick={() => {
+                            galleryBase.current.set(p.id, p)
+                            beginProject(p)
+                          }}
+                        >
                           <Pencil size={14} />
                           打开
                         </button>
@@ -1020,6 +1232,7 @@ export default function App() {
                           onClick={() => {
                             try {
                               deleteProject(p.id)
+                              galleryBase.current.delete(p.id)
                               setLibrary(listProjects())
                               notice('已从作品集移除；当前画布存稿仍保留。')
                             } catch (e) {
@@ -1102,6 +1315,8 @@ export default function App() {
           url={source.url}
           onClose={() => setDialog(null)}
           onApply={(rect) => {
+            imageRequest.current++
+            cancelConversion()
             const cropped = cropImageData(source.data, rect)
             const data = new ImageData(
               new Uint8ClampedArray(cropped.data),
@@ -1172,13 +1387,35 @@ export default function App() {
         </div>
       )}
       {busy && (
-        <div className="busy-overlay" role="status">
-          <div>
+        <Modal title="正在把灵感变成图纸" onClose={cancelConversion}>
+          <div className="conversion-progress" role="status">
             <LoaderCircle className="spin" size={28} />
-            <h2>正在把灵感变成图纸</h2>
             <p>颜色匹配在你的设备上完成，请稍等片刻。</p>
           </div>
-        </div>
+          <button className="button secondary full-width" onClick={cancelConversion}>
+            取消转换
+          </button>
+        </Modal>
+      )}
+      {dialog === 'available' && (
+        <AvailableColors
+          key={palette.id}
+          palette={palette}
+          selected={candidates}
+          onClose={() => setDialog(null)}
+          onApply={(ids) => {
+            cancelConversion()
+            const next = { ...availability, [palette.id]: ids }
+            setAvailability(next)
+            setDialog(null)
+            try {
+              saveAvailability(next)
+              notice('可用豆色已更新，将用于下一次生成或整图重匹配。')
+            } catch (e) {
+              notice(e instanceof Error ? e.message : '偏好保存失败。')
+            }
+          }}
+        />
       )}
       {dialog === 'new' && (
         <Modal
@@ -1231,8 +1468,43 @@ export default function App() {
           subtitle={`${project.name || '未命名作品'} · ${project.width} × ${project.height} 格 · ${total} 颗豆子`}
           onClose={() => setDialog(null)}
         >
+          <div className="export-preferences">
+            <label className="check-line">
+              <input
+                type="checkbox"
+                checked={exportCompleted}
+                onChange={(e) => setExportCompleted(e.target.checked)}
+              />
+              <span>工图与打印显示已完成标记</span>
+            </label>
+            {focusColor && (
+              <label className="check-line">
+                <input
+                  type="checkbox"
+                  checked={exportFocus}
+                  onChange={(e) => setExportFocus(e.target.checked)}
+                />
+                <span>突出当前聚焦色 {focusColor}</span>
+              </label>
+            )}
+            <p className="form-note">
+              工图保留全部格子，使用短编号对应完整色号图例。空白格不放豆。
+            </p>
+          </div>
           <div className="export-options">
             {[
+              {
+                id: 'chart-png',
+                icon: Grid2X2,
+                title: '坐标工图 PNG',
+                text: '四边坐标、短编号、用量图例与底板统计，保存到相册照着拼',
+              },
+              {
+                id: 'chart-svg',
+                icon: ScanLine,
+                title: '坐标工图 SVG',
+                text: '完整矢量工图，放大查格子和剩余用量',
+              },
               {
                 id: 'png',
                 icon: Image,
@@ -1428,7 +1700,7 @@ function Guide({ onStart }: { onStart: () => void }) {
           {
             icon: Grid2X2,
             title: '化成小格子',
-            text: '先从 32 × 32 格、8–16 色开始。格子越多，细节越丰富；颜色越少，准备材料越轻松。',
+            text: '先从 32 × 32 格、8–16 色开始。在「可用豆色」勾选已有颜色，生成和整图换色都只使用这些豆色。',
           },
           {
             icon: Pencil,
@@ -1438,7 +1710,7 @@ function Guide({ onStart }: { onStart: () => void }) {
           {
             icon: CheckCheck,
             title: '一颗颗完成',
-            text: '开启拼制模式，逐色聚焦并打卡。最后导出图纸和材料清单，给作品留一份完整备份。',
+            text: '开启拼制模式，选底板、定位下一颗或整行完成。导出带坐标的工图照着拼，再用 JSON 保存可编辑备份。',
           },
         ].map((s, i) => (
           <article key={s.title}>
@@ -1477,15 +1749,17 @@ function Guide({ onStart }: { onStart: () => void }) {
           <details>
             <summary>PNG、SVG、PDF 和项目文件有什么不同？</summary>
             <p>
-              PNG 适合分享；SVG 适合清晰缩放；打印图纸可通过浏览器另存为
-              PDF，包含分页底板和色号；JSON 项目文件包含全部编辑数据和拼制进度，可导入继续创作。
+              普通 PNG 适合分享，普通 SVG 可用于后续设计。坐标工图 PNG / SVG
+              带四边坐标、短编号图例和用量， 适合照着拼；格内编号对应图例中的完整色号。打印可另存为
+              PDF，按底板分页。 JSON 包含全部编辑数据和拼制进度，可导入继续创作。
             </p>
           </details>
           <details>
             <summary>能在手机上用吗？</summary>
             <p>
               可以。手机端通过「素材与设置 / 创作画布 /
-              配色与用量」切换区域，点击绘制，放大后用拖动工具移动。复杂精修建议使用更大的屏幕。
+              配色与用量」切换区域。一指绘制、双指缩放和平移，最高可放大至 1600%。
+              跟拼定位会自动切回画布；复杂精修建议使用更大的屏幕。
             </p>
           </details>
         </div>

@@ -44,6 +44,7 @@ test('upload converts transparent PNG into MARD colors and supports painting wit
   await expect(page.getByAltText('待转换的原图')).toBeVisible()
   await page.getByLabel('转换色卡', { exact: true }).selectOption('mard-221')
   await page.getByRole('spinbutton', { name: '宽度', exact: true }).fill('8')
+  await page.getByRole('spinbutton', { name: '宽度', exact: true }).blur()
   await expect(page.getByRole('spinbutton', { name: '高度', exact: true })).toHaveValue('8')
   await page.getByRole('button', { name: '生成拼豆图纸', exact: true }).click()
   await expect(page.getByLabel('作品名称', { exact: true })).toHaveValue('双色透明')

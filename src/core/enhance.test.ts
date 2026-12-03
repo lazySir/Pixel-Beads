@@ -19,6 +19,16 @@ const pattern = (width: number, cells: Pattern['cells']): Pattern => ({
 })
 
 describe('palette remapping', () => {
+  it('honors the color limit using only available swatches without filling transparent cells', () => {
+    const source = pattern(2, ['PB001', null, 'PB002', 'PB001'])
+    const mapped = remapPalette(source, targetPalette, 1)
+    expect(new Set(mapped.cells.filter(Boolean)).size).toBe(1)
+    expect(mapped.cells[1]).toBeNull()
+    expect(mapped.cells[0]).toBe('A1')
+    expect(mapped.palette).toEqual(targetPalette)
+    expect(remapPalette(source, [targetPalette[1]], 2).cells).toEqual(['B1', null, 'B1', 'B1'])
+    expect(() => remapPalette(source, targetPalette, NaN)).toThrow()
+  })
   it('maps occupied colors to target IDs, preserves transparency and keeps the full editable palette', () => {
     const source = pattern(2, ['PB001', null, 'PB002', 'PB001'])
     const mapped = remapPalette(source, targetPalette)

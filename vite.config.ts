@@ -54,5 +54,8 @@ function offlineBundle(): Plugin {
 export default defineConfig({
   plugins: [react(), offlineBundle()],
   base: './',
+  server: {
+    watch: { ignored: ['**/test-results*/**', '**/playwright-report/**', '**/releases/**'] },
+  },
   build: { target: 'es2022' },
 })

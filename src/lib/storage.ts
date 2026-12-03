@@ -266,8 +266,22 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-export function saveDraft(project: Project): void {
-  writeStorage(DRAFT_KEY, serializeProject(project))
+export class DraftConflictError extends Error {
+  constructor() {
+    super('另一标签页已更新存稿，本页内容仍保留。请另存副本或导出备份，避免覆盖新稿。')
+    this.name = 'DraftConflictError'
+  }
+}
+
+export function saveDraft(project: Project, expected?: Project | null): void {
+  const serialized = serializeProject(project)
+  if (expected !== undefined) {
+    const current = loadDraft()
+    const actual = current ? serializeProject(current) : null
+    const baseline = expected ? serializeProject(expected) : null
+    if (actual !== baseline && actual !== serialized) throw new DraftConflictError()
+  }
+  writeStorage(DRAFT_KEY, serialized)
 }
 
 export function loadDraft(): Project | null {
@@ -306,9 +320,19 @@ export function listProjects(): Project[] {
   return projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
-export function saveProject(project: Project): void {
+export function saveProject(project: Project, expected?: Project | null): void {
   const validated = validateProject(project)
-  const projects = listProjects().filter((entry) => entry.id !== validated.id)
+  const current = listProjects()
+  const existing = current.find((entry) => entry.id === validated.id)
+  if (expected !== undefined) {
+    const actual = existing ? serializeProject(existing) : null
+    const baseline = expected ? serializeProject(expected) : null
+    if (actual !== baseline && actual !== serializeProject(validated))
+      throw new DraftConflictError()
+  } else if (existing && existing.updatedAt > validated.updatedAt) {
+    throw new Error('我的作品中已有较新版本，请将本页另存为副本或导出备份。')
+  }
+  const projects = current.filter((entry) => entry.id !== validated.id)
   projects.unshift(validated)
   writeStorage(PROJECTS_KEY, JSON.stringify(projects))
 }

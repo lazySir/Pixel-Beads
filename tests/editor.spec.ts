@@ -374,9 +374,16 @@ test('PNG download contains actual colored pixels and print preview splits all f
   expect(
     await popup
       .locator('section.board')
-      .evaluateAll((boards) => boards.map((board) => board.querySelectorAll('svg rect').length)),
-  ).toEqual([841, 87, 87, 9])
-  await expect(popup.locator('section.materials tbody tr')).toHaveCount(2)
+      .evaluateAll((boards) =>
+        boards.map((board) => board.textContent?.match(/列 \d+–\d+ · 行 \d+–\d+/)?.[0]),
+      ),
+  ).toEqual([
+    '列 1–29 · 行 1–29',
+    '列 30–32 · 行 1–29',
+    '列 1–29 · 行 30–32',
+    '列 30–32 · 行 30–32',
+  ])
+  await expect(popup.locator('section.materials .material-table tbody tr')).toHaveCount(2)
   await expect(popup.locator('section.board').last()).toContainText('列 30–32 · 行 30–32')
   await expect(popup.locator('section.board svg rect[fill="#FF0000"]')).toHaveCount(1)
   await expect(popup.locator('section.board svg rect[fill="#0000FF"]')).toHaveCount(1)

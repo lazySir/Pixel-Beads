@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   Palette,
   Search,
@@ -23,6 +24,7 @@ export function PalettePanel({
   onResetProgress,
   onReplace,
   onCustomColor,
+  navigator,
 }: {
   project: Project
   counts: ColorCount[]
@@ -35,6 +37,7 @@ export function PalettePanel({
   onResetProgress: () => void
   onReplace: (id: string) => void
   onCustomColor: () => void
+  navigator?: ReactNode
 }) {
   const [tab, setTab] = useState<'used' | 'all'>('used')
   const [query, setQuery] = useState('')
@@ -93,6 +96,7 @@ export function PalettePanel({
           </button>
         </div>
       )}
+      {crafting && navigator}
       <div className="segmented palette-tabs">
         <button className={tab === 'used' ? 'active' : ''} onClick={() => setTab('used')}>
           图纸用色 <span>{counts.length}</span>

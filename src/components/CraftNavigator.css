@@ -1,0 +1,104 @@
+.craft-navigator {
+  margin: 0 0 18px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.craft-nav-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 13px;
+  color: var(--green);
+}
+
+.craft-nav-heading h3 {
+  font-size: 13px;
+}
+
+.craft-nav-heading > span {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.craft-nav-field {
+  display: grid;
+  gap: 6px;
+}
+
+.craft-nav-field > span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.craft-nav-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  font-size: 11px;
+}
+
+.craft-nav-count {
+  margin: 11px 0 8px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.craft-nav-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.craft-nav-buttons button,
+.craft-nav-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 42px;
+  padding: 6px 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 11px;
+  background: var(--surface-raised);
+}
+
+.craft-nav-buttons button:hover:not(:disabled) {
+  border-color: var(--green);
+  background: var(--green-soft);
+}
+
+.craft-nav-row {
+  margin: 13px 0 8px;
+}
+
+.craft-nav-mark {
+  width: 100%;
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+.craft-nav-mark:hover:not(:disabled) {
+  border-color: var(--green);
+}
+
+.craft-nav-status {
+  margin-top: 10px;
+  line-height: 1.6;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.craft-nav-hint {
+  margin-top: 5px;
+  line-height: 1.6;
+  font-size: 10px;
+  color: var(--muted);
+}
