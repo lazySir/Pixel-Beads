@@ -15,7 +15,11 @@
 
 环境：Windows，Node.js v26.11.0，npm 11.20.0，Playwright Chromium。生产资源版本为 `9e777e95d9e66bb1f5e9`，应用运行时没有新增网络接口、字体 CDN、遥测、账号或服务端依赖。
 
-远端部署与线上复验将在发布后补入本记录；本地通过不替代线上结果。上一版记录见 [v1.1 验收归档](https://github.com/lazySir/Pixel-Beads/blob/5a379ea6d9768e6b0d592c100cf5b3d4df1dfc0e/docs/verification.md)。
+远端验证：应用提交 `efca7c01a5a6cfb1891a74ae93d5b013bf503734` 对应的 [Verify 47044029827](https://github.com/lazySir/Pixel-Beads/actions/runs/47044029827) 和 [Deploy GitHub Pages 47044029716](https://github.com/lazySir/Pixel-Beads/actions/runs/47044029716) 均已成功。Ubuntu / Node.js 22 下完成安装、单元、生产构建、浏览器及离线测试后发布。
+
+线上复验：[正式站点](https://lazysir.github.io/Pixel-Beads/) 返回 HTTP 200，资源版本 `9e777e95d9e66bb1f5e9` 与本地一致，11 个资源完成缓存。实际操作验证选区复制粘贴、编号 PNG 与工图 SVG/PNG 下载、作品库备份及追加恢复、逐行跟拼、候选色约束，以及断网刷新后的首次转换和再次恢复。页面错误 0，向本站之外的 HTTP(S) 请求 0。后续交付提交只记录这些结果，不改变已验收的应用产物。
+
+上一版记录见 [v1.1 验收归档](https://github.com/lazySir/Pixel-Beads/blob/5a379ea6d9768e6b0d592c100cf5b3d4df1dfc0e/docs/verification.md)。
 
 ## 本轮功能与边界回归
 
