@@ -16,6 +16,8 @@ import {
 } from 'lucide-react'
 import type { ConvertOptions, Palette, Template } from '../types'
 import { PatternPreview } from './PatternPreview'
+import { recommendImageSize, type ImageSize } from '../core/imageSizing'
+import { ImageSizeAdvice } from './ImageSizeAdvice'
 
 export function SourcePanel({
   palettes,
@@ -25,6 +27,7 @@ export function SourcePanel({
   onOptions,
   image,
   imageName,
+  imageSize,
   onFile,
   onConvert,
   busy,
@@ -48,6 +51,7 @@ export function SourcePanel({
   onOptions: (options: ConvertOptions) => void
   image: string | null
   imageName: string
+  imageSize?: ImageSize
   onFile: (file: File) => void
   onConvert: () => void
   busy: boolean
@@ -74,6 +78,23 @@ export function SourcePanel({
   useEffect(() => {
     setDimensions({ width: String(options.width), height: String(options.height) })
   }, [options.width, options.height])
+  useEffect(() => {
+    setLocked(true)
+  }, [imageSize])
+  const matchImage = () => {
+    if (!imageSize) return
+    setLocked(true)
+    onOptions({ ...options, ...recommendImageSize(imageSize, options.width) })
+  }
+  const presets = [24, 32, 48, 64]
+    .map((size) =>
+      imageSize && locked ? recommendImageSize(imageSize, size) : { width: size, height: size },
+    )
+    .filter(
+      (size, index, sizes) =>
+        sizes.findIndex((other) => other.width === size.width && other.height === size.height) ===
+        index,
+    )
   const patch = (key: keyof ConvertOptions, value: number | boolean) =>
     onOptions({ ...options, [key]: value })
   const dimension = (key: 'width' | 'height') => {
@@ -87,11 +108,16 @@ export function SourcePanel({
     const next = {
       ...options,
       [key]: size,
-      ...(locked
-        ? {
-            [other]: Math.max(8, Math.min(128, Math.round((size / options[key]) * options[other]))),
-          }
-        : {}),
+      ...(locked && imageSize
+        ? recommendImageSize(imageSize, size, key)
+        : locked
+          ? {
+              [other]: Math.max(
+                8,
+                Math.min(128, Math.round((size / options[key]) * options[other])),
+              ),
+            }
+          : {}),
     }
     setDimensions({ width: String(next.width), height: String(next.height) })
     if (next.width !== options.width || next.height !== options.height) onOptions(next)
@@ -167,16 +193,25 @@ export function SourcePanel({
         <span>8–128 格</span>
       </div>
       <div className="size-presets">
-        {[24, 32, 48, 64].map((size) => (
+        {presets.map((size) => (
           <button
-            key={size}
-            className={options.width === size && options.height === size ? 'active' : ''}
-            onClick={() => onOptions({ ...options, width: size, height: size })}
+            key={`${size.width}-${size.height}`}
+            className={
+              options.width === size.width && options.height === size.height ? 'active' : ''
+            }
+            onClick={() => onOptions({ ...options, ...size })}
           >
-            {size} × {size}
+            {size.width} × {size.height}
           </button>
         ))}
       </div>
+      {imageSize && (
+        <p className="image-size-lock-note">
+          {locked
+            ? '快捷尺寸保持原图比例；解锁后可选方形或自定宽高。'
+            : '已解锁，可分别设置宽高；请留意下方比例提示。'}
+        </p>
+      )}
       <div className="dimensions">
         <label>
           宽度
@@ -199,7 +234,11 @@ export function SourcePanel({
           className={`icon-button ${locked ? 'active' : ''}`}
           title={locked ? '解除比例锁定' : '锁定宽高比例'}
           aria-label={locked ? '解除比例锁定' : '锁定宽高比例'}
-          onClick={() => setLocked(!locked)}
+          aria-pressed={locked}
+          onClick={() => {
+            if (!locked && imageSize) matchImage()
+            else setLocked(!locked)
+          }}
         >
           {locked ? <LockKeyhole size={16} /> : <UnlockKeyhole size={16} />}
         </button>
@@ -221,6 +260,9 @@ export function SourcePanel({
           />
         </label>
       </div>
+      {imageSize && (
+        <ImageSizeAdvice source={imageSize} target={options} onMatch={matchImage} onCrop={onCrop} />
+      )}
       {!image && currentSize && (
         <div className="resize-current-pattern">
           <p className="form-note">

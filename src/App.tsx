@@ -78,6 +78,7 @@ import {
   exportChartSVG,
 } from './lib/export'
 import { loadImageFile, imageToData } from './lib/image'
+import { assessImageSize, recommendImageSize, type ImageSize } from './core/imageSizing'
 import { useHistory } from './hooks/history'
 import { remapPalette, removeIsolatedCells, cropImageData } from './core/enhance'
 import { TextCreator } from './components/TextCreator'
@@ -126,6 +127,7 @@ type Dialog =
   | 'color'
   | 'text'
   | 'crop'
+  | 'image-size'
   | 'clean'
   | 'available'
   | 'backup'
@@ -185,7 +187,12 @@ export default function App() {
   }>()
   const [exportCompleted, setExportCompleted] = useState(false)
   const [exportFocus, setExportFocus] = useState(false)
-  const [source, setSource] = useState<{ data: ImageData; url: string; name: string } | null>(null)
+  const [source, setSource] = useState<{
+    data: ImageData
+    url: string
+    name: string
+    dimensions: ImageSize
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState('正在保存…')
   const [toast, setToast] = useState('')
@@ -505,23 +512,29 @@ export default function App() {
       canvas.width = data.width
       canvas.height = data.height
       canvas.getContext('2d')!.putImageData(data, 0, 0)
-      setSource({ data, url: canvas.toDataURL('image/png'), name: file.name })
+      const dimensions = { width: image.naturalWidth, height: image.naturalHeight }
+      setSource({ data, url: canvas.toDataURL('image/png'), name: file.name, dimensions })
       setOptions((o) => ({
         ...o,
-        height: Math.max(8, Math.min(128, Math.round((o.width * data.height) / data.width))),
+        ...recommendImageSize(dimensions, o.width),
       }))
-      notice('图片已就绪，调整设置后点击「生成拼豆图纸」。')
+      notice('已识别图片尺寸并自动匹配画板，请查看尺寸提示后生成图纸。')
     } catch (e) {
       if (request === imageRequest.current)
         notice(e instanceof Error ? e.message : '图片无法读取，请换一张试试。')
     }
   }
-  const convert = () => {
+  const convert = (allowDistortion = false) => {
     if (!source || busy) return
     if (saveConflict) {
       notice('请先处理另一标签页的新存稿，再生成图纸。')
       return
     }
+    if (!allowDistortion && assessImageSize(source.dimensions, options).ratioMismatch) {
+      setDialog('image-size')
+      return
+    }
+    setDialog(null)
     cancelConversion()
     projectSwitch.current++
     const original = currentProject.current
@@ -965,8 +978,9 @@ export default function App() {
                 onAvailableColors={() => setDialog('available')}
                 image={source?.url || null}
                 imageName={source?.name || ''}
+                imageSize={source?.dimensions}
                 onFile={onFile}
-                onConvert={convert}
+                onConvert={() => convert()}
                 busy={busy}
                 onNew={() => setDialog('new')}
                 onImport={() => fileInput.current?.click()}
@@ -1613,6 +1627,37 @@ export default function App() {
           }}
         />
       )}
+      {dialog === 'image-size' && source && (
+        <Modal
+          title="图片与画板比例不一致"
+          subtitle={`图片 ${source.dimensions.width} × ${source.dimensions.height} 像素 · 画板 ${options.width} × ${options.height} 格`}
+          onClose={() => setDialog(null)}
+        >
+          <p className="form-note">继续生成会将整张图片拉伸到所选画板，主体可能变宽或变窄。</p>
+          <div className="image-size-confirm-actions">
+            {assessImageSize(source.dimensions, options).cannotMatchRatio ? (
+              <p className="form-note">图片比例超出 8–128 格画板可保持的范围，建议先裁切主体。</p>
+            ) : (
+              <button
+                className="button primary full-width"
+                onClick={() => {
+                  setOptions((o) => ({ ...o, ...recommendImageSize(source.dimensions, o.width) }))
+                  setDialog(null)
+                }}
+              >
+                使用推荐尺寸 {recommendImageSize(source.dimensions, options.width).width} ×{' '}
+                {recommendImageSize(source.dimensions, options.width).height} 格
+              </button>
+            )}
+            <button className="button secondary full-width" onClick={() => setDialog('crop')}>
+              先裁切图片
+            </button>
+            <button className="text-button" onClick={() => convert(true)}>
+              仍按此尺寸生成
+            </button>
+          </div>
+        </Modal>
+      )}
       {dialog === 'crop' && source && (
         <CropImage
           url={source.url}
@@ -1630,10 +1675,11 @@ export default function App() {
             canvas.width = data.width
             canvas.height = data.height
             canvas.getContext('2d')!.putImageData(data, 0, 0)
-            setSource({ ...source, data, url: canvas.toDataURL('image/png') })
+            const dimensions = { width: data.width, height: data.height }
+            setSource({ ...source, data, url: canvas.toDataURL('image/png'), dimensions })
             setOptions((o) => ({
               ...o,
-              height: Math.max(8, Math.min(128, Math.round((o.width * data.height) / data.width))),
+              ...recommendImageSize(dimensions, o.width),
             }))
             setDialog(null)
             notice('裁切完成，点击生成即可转换新选区。')
