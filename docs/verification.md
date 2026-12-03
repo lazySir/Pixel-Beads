@@ -21,6 +21,14 @@
 
 上一版证据见 [v1.2 验收归档](https://github.com/lazySir/Pixel-Beads/blob/8d712b127307423dfae24f33582e3e0f66c33cc1/docs/verification.md)。
 
+## 发布包下载验证
+
+[v1.3.0 Release](https://github.com/lazySir/Pixel-Beads/releases/tag/v1.3.0) 已公开发布，包含静态站点、完整源码与 SHA-256 清单。已从 GitHub 重新下载全部 3 个附件，逐一核对字节数和 SHA-256，并检查 ZIP 完整性、版本、资源清单、许可与真实截图文件。
+
+- 静态站点包：188050 字节，SHA-256 `a852f3316f8b1e4903de6ec3356c9eb2c0b450c861594bcdcfbeba1ee7cff14d`。
+- 源码包：3256649 字节，SHA-256 `3d24211a0e708a8ba18e945a4b0da7ff3b0b76412b6832e3eac9ca099bb26716`。
+- 源码包对应标签 `v1.3.0`、提交 `7db58c65a52f8eaab910f71d5a8c671ea03fb2ce`。本段为发布后的下载验证记录；此后的交付文档提交不改动应用代码或已发布附件。
+
 ## 本轮功能与边界回归
 
 - **材料计算：** 未盘点为未知，明确输入 0 才是无库存；整图/未完成部分、1–100 份、0–100% 损耗。相同物料先合并再取整，50 加 10% 为 55，不产生浮点多算。零需求不计未知缺豆。
