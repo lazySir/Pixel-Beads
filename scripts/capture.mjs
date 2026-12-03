@@ -1,5 +1,5 @@
-import { chromium } from '@playwright/test'
-import { mkdir } from 'node:fs/promises'
+import { chromium, expect } from '@playwright/test'
+import { mkdir, readFile } from 'node:fs/promises'
 await mkdir('docs/images', { recursive: true })
 const browser = await chromium.launch()
 const page = await browser.newPage({
@@ -12,6 +12,41 @@ page.on('pageerror', (e) => errors.push(e.message))
 await page.goto(baseURL)
 await page.waitForTimeout(1200)
 await page.screenshot({ path: 'docs/images/workspace.png', fullPage: true })
+await page.getByRole('button', { name: '矩形选区', exact: true }).click()
+const canvas = page.getByTestId('bead-canvas')
+const bounds = await canvas.boundingBox()
+await page.mouse.move(bounds.x + (bounds.width * 6.5) / 32, bounds.y + (bounds.height * 3.5) / 32)
+await page.mouse.down()
+await page.mouse.move(bounds.x + (bounds.width * 14.5) / 32, bounds.y + (bounds.height * 13.5) / 32)
+await page.mouse.up()
+await page.getByRole('button', { name: '复制选区', exact: true }).click()
+await page.getByRole('button', { name: '粘贴选区', exact: true }).click()
+await page.getByLabel('粘贴起始列', { exact: true }).fill('23')
+await page.getByLabel('粘贴起始行', { exact: true }).fill('2')
+await page.getByLabel('粘贴起始行', { exact: true }).blur()
+await expect(page.getByTestId('paste-outline')).toBeVisible()
+await page.getByRole('button', { name: '关闭提示', exact: true }).click()
+await page.screenshot({ path: 'docs/images/selection.png', fullPage: true })
+await page.getByRole('button', { name: '取消粘贴', exact: true }).click()
+await page.getByRole('button', { name: '画笔', exact: true }).click()
+await page.getByRole('button', { name: '工图编号', exact: true }).click()
+await page.screenshot({ path: 'docs/images/symbols.png', fullPage: true })
+await page.getByRole('button', { name: '拼豆', exact: true }).click()
+await page.getByRole('button', { name: '保存作品', exact: true }).click()
+await page.getByRole('button', { name: '我的作品', exact: true }).click()
+await page.getByRole('button', { name: '作品库备份', exact: true }).click()
+const backupDownload = page.waitForEvent('download')
+await page.getByRole('button', { name: '导出全部作品', exact: true }).click()
+const downloadedBackup = await backupDownload
+await page.getByLabel('导入作品库备份', { exact: true }).setInputFiles({
+  name: downloadedBackup.suggestedFilename(),
+  mimeType: 'application/json',
+  buffer: await readFile(await downloadedBackup.path()),
+})
+await expect(page.getByRole('list', { name: '待导入作品' })).toBeVisible()
+await page.screenshot({ path: 'docs/images/library-backup.png', fullPage: true })
+await page.getByRole('button', { name: '关闭对话框' }).click()
+await page.getByRole('button', { name: '创作工作台', exact: true }).click()
 await page.getByRole('button', { name: /可用豆色/ }).click()
 await page.screenshot({ path: 'docs/images/available-colors.png', fullPage: true })
 await page.getByRole('button', { name: '关闭对话框' }).click()

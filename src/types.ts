@@ -25,7 +25,8 @@ export interface Project extends Pattern {
   completed: number[]
   beadSize: number
 }
-export type Tool = 'pencil' | 'eraser' | 'fill' | 'picker' | 'line' | 'rectangle' | 'hand'
+export type Tool =
+  'pencil' | 'eraser' | 'fill' | 'picker' | 'line' | 'rectangle' | 'hand' | 'select'
 export type RenderMode = 'beads' | 'pixels' | 'symbols'
 export interface ColorCount {
   color: BeadColor

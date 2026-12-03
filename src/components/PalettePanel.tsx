@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Palette,
@@ -11,6 +11,7 @@ import {
   ShoppingBag,
 } from 'lucide-react'
 import type { Project, ColorCount } from '../types'
+import { colorSymbol } from '../core/symbols'
 
 export function PalettePanel({
   project,
@@ -43,6 +44,7 @@ export function PalettePanel({
   const [query, setQuery] = useState('')
   const [spare, setSpare] = useState(10)
   const [unitPrice, setUnitPrice] = useState(0.02)
+  useEffect(() => setQuery(''), [project.id, project.palette])
   const total = counts.reduce((a, c) => a + c.count, 0)
   const completedCounts = useMemo(() => {
     const result = new Map<string, number>()
@@ -119,6 +121,7 @@ export function PalettePanel({
           colors.map((c) => {
             const count = colorCounts.get(c.id) || 0
             const done = completedCounts.get(c.id) || 0
+            const symbol = colorSymbol(project.palette, c.id)
             return (
               <div
                 role="listitem"
@@ -127,7 +130,7 @@ export function PalettePanel({
               >
                 <button
                   className="color-select"
-                  aria-description={`${count} 颗，${done} 颗已完成，参考色 ${c.hex}`}
+                  aria-description={`图例 ${symbol}，${count} 颗，${done} 颗已完成，参考色 ${c.hex}`}
                   onClick={() => {
                     onSelect(c.id)
                     if (crafting) onFocus(focusColor === c.id ? null : c.id)
@@ -139,7 +142,10 @@ export function PalettePanel({
                   </span>
                   <span className="color-description">
                     <strong>
-                      {c.id} <small>{c.name}</small>
+                      <span className="color-id">{c.id}</span> <small>{c.name}</small>
+                      <span className="symbol-badge" aria-hidden="true">
+                        图例 {symbol}
+                      </span>
                     </strong>
                     <span>{crafting ? `${done} / ${count} 已完成` : c.hex.toUpperCase()}</span>
                   </span>

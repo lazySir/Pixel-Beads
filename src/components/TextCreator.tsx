@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import type { BeadColor, Pattern } from '../types'
 import { convertImageData } from '../core/convert'
 import { Modal } from './Modal'
@@ -18,16 +18,18 @@ export function TextCreator({
   const [color, setColor] = useState(palette[6]?.id || palette[0].id)
   const [pattern, setPattern] = useState<Pattern | null>(null)
   const [family, setFamily] = useState('sans-serif')
+  const textErrorId = useId()
+  const lineLimitExceeded = text.split('\n').length > 4
   const ink = useMemo(() => palette.find((c) => c.id === color) || palette[0], [palette, color])
   useEffect(() => {
     const trimmed = text.trim()
-    if (!trimmed) {
+    if (!trimmed || lineLimitExceeded) {
       setPattern(null)
       return
     }
     const canvas = document.createElement('canvas'),
       ctx = canvas.getContext('2d')!
-    const lines = trimmed.split('\n').slice(0, 4)
+    const lines = trimmed.split('\n')
     ctx.font = `bold 80px ${family}`
     const width = Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line).width))) + 24
     canvas.width = width
@@ -50,7 +52,7 @@ export function TextCreator({
         backgroundTolerance: 0,
       }),
     )
-  }, [text, size, ink, family])
+  }, [text, size, ink, family, lineLimitExceeded])
   return (
     <Modal
       title="把心意，拼成一句话"
@@ -61,12 +63,19 @@ export function TextCreator({
         文字内容（最多 24 字，4 行）
         <textarea
           aria-label="文字内容"
+          aria-invalid={lineLimitExceeded || undefined}
+          aria-describedby={lineLimitExceeded ? textErrorId : undefined}
           value={text}
           maxLength={24}
           rows={3}
           onChange={(e) => setText(e.target.value)}
         />
       </label>
+      {lineLimitExceeded && (
+        <p className="form-note" id={textErrorId} role="alert">
+          文字最多 4 行，请减少换行后再创建。
+        </p>
+      )}
       <div className="text-options">
         <label className="form-label">
           宽度
@@ -98,18 +107,18 @@ export function TextCreator({
         </label>
       </div>
       <div className="text-preview">
-        {pattern ? (
+        {pattern && !lineLimitExceeded ? (
           <PatternPreview pattern={pattern} label="文字图案预览" />
         ) : (
-          <span>输入文字开始预览</span>
+          <span>{lineLimitExceeded ? '请将文字调整为最多 4 行' : '输入文字开始预览'}</span>
         )}
       </div>
       <p className="form-note">字体来自你的设备，复杂汉字建议选 96–128 格。创建后可逐格修整。</p>
       <button
         className="button primary full-width"
-        disabled={!pattern}
+        disabled={!pattern || lineLimitExceeded}
         onClick={() => {
-          if (pattern)
+          if (pattern && !lineLimitExceeded)
             onCreate({ ...pattern, palette }, text.trim().replace(/\n/g, ' ').slice(0, 24))
         }}
       >

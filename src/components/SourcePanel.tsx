@@ -38,6 +38,8 @@ export function SourcePanel({
   onRemap,
   availableCount,
   onAvailableColors,
+  currentSize,
+  onResize,
 }: {
   palettes: Palette[]
   paletteId: string
@@ -59,6 +61,8 @@ export function SourcePanel({
   onRemap: () => void
   availableCount?: number
   onAvailableColors?: () => void
+  currentSize?: { width: number; height: number }
+  onResize?: () => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
@@ -159,7 +163,7 @@ export function SourcePanel({
       )}
       <div className="section-divider" />
       <div className="section-label">
-        <h3>图纸尺寸</h3>
+        <h3>{image ? '图片生成尺寸' : '图纸尺寸'}</h3>
         <span>8–128 格</span>
       </div>
       <div className="size-presets">
@@ -217,6 +221,22 @@ export function SourcePanel({
           />
         </label>
       </div>
+      {!image && currentSize && (
+        <div className="resize-current-pattern">
+          <p className="form-note">
+            当前图纸：{currentSize.width} × {currentSize.height} 格
+          </p>
+          {onResize &&
+            (options.width !== currentSize.width || options.height !== currentSize.height) && (
+              <>
+                <p className="form-note">按最近邻缩放现有格子，不增加细节。</p>
+                <button className="button secondary full-width" onClick={onResize}>
+                  调整当前图纸尺寸
+                </button>
+              </>
+            )}
+        </div>
+      )}
       <label className="field-label" htmlFor="palette-select">
         转换色卡
       </label>

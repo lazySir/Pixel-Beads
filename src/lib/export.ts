@@ -151,13 +151,10 @@ export function exportCSV(project: Project): void {
   )
 }
 
-function contrastColor(hex: string): string {
-  const rgb = [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16))
-  return rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 155 ? '#26211D' : '#FFFFFF'
-}
-
 export async function exportPNG(input: Project, mode: RenderMode = 'beads'): Promise<void> {
   const project = safeProject(input)
+  // Numbered output must carry the same complete legend as the canvas and chart.
+  if (mode === 'symbols') return exportChartPNG(project)
   const cell = 32
   const margin = 48
   const header = 76
@@ -211,13 +208,6 @@ export async function exportPNG(input: Project, mode: RenderMode = 'beads'): Pro
         context.fill()
       } else {
         context.fillRect(x, y, cell, cell)
-        if (mode === 'symbols') {
-          context.fillStyle = contrastColor(color.hex)
-          context.font = 'bold 10px sans-serif'
-          context.textAlign = 'center'
-          context.textBaseline = 'middle'
-          context.fillText(id, x + cell / 2, y + cell / 2, cell - 3)
-        }
       }
     }
     context.strokeStyle = '#30291F18'

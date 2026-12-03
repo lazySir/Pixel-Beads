@@ -1,6 +1,7 @@
 import type { BeadColor, Project } from '../types'
 import { parseProject } from './storage'
 import { attributionLines } from './attribution'
+import { colorSymbol } from '../core/symbols'
 
 export interface ChartExportOptions {
   showCompleted?: boolean
@@ -71,10 +72,17 @@ export function chartData(input: Project) {
     else board.remaining++
   })
   // Palette positions stay stable when counts, completion or the focus color change.
-  const materials: ChartMaterial[] = project.palette.flatMap((color, index) => {
+  const materials: ChartMaterial[] = project.palette.flatMap((color) => {
     const count = counts.get(color.id)
     return count
-      ? [{ color, symbol: String(index + 1), ...count, remaining: count.count - count.completed }]
+      ? [
+          {
+            color,
+            symbol: colorSymbol(project.palette, color.id),
+            ...count,
+            remaining: count.count - count.completed,
+          },
+        ]
       : []
   })
   return {

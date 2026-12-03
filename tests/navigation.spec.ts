@@ -236,7 +236,7 @@ test('16x zoom on a high density display keeps a bounded backing image and reada
     const seen = { count: 0, largestFont: 0 }
     Object.assign(window, { navigationSymbols: seen })
     CanvasRenderingContext2D.prototype.fillText = function (...args) {
-      if (args[0] === 'R') {
+      if (args[0] === '1') {
         seen.count++
         seen.largestFont = Math.max(
           seen.largestFont,

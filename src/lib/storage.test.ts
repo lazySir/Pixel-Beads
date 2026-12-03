@@ -12,6 +12,8 @@ import {
   saveDraft,
   saveProject,
   serializeProject,
+  importBackupProjects,
+  readLibraryBackupSources,
 } from './storage'
 import { PALETTES } from '../data/palettes'
 
@@ -244,6 +246,41 @@ describe('local project storage', () => {
     expect(listProjects()).toEqual([])
   })
 
+  it('reads every valid saved project and the browser draft without changing stored data', () => {
+    expect(readLibraryBackupSources()).toEqual({ projects: [], draft: null })
+    saveProject(fixture())
+    saveProject({ ...fixture(), id: 'newer', updatedAt: '2026-12-03T01:00:00.000Z' })
+    saveDraft({ ...fixture(), name: '浏览器存稿' })
+    const before = [...(localStorage as MemoryStorage).data.entries()]
+    const sources = readLibraryBackupSources()
+    expect(sources.projects.map((project) => project.id)).toEqual(['newer', 'test-project'])
+    expect(sources.draft?.name).toBe('浏览器存稿')
+    sources.projects[0].cells[0] = null
+    sources.draft!.name = 'changed in memory'
+    expect([...(localStorage as MemoryStorage).data.entries()]).toEqual(before)
+  })
+
+  it.each([
+    '',
+    '{broken',
+    '{}',
+    JSON.stringify([fixture(), { ...fixture(), id: 'invalid', completed: [63] }]),
+    JSON.stringify([fixture(), { ...fixture(), name: '同编号另一幅作品' }]),
+  ])('refuses a complete backup when any saved record is damaged or duplicated: %s', (raw) => {
+    localStorage.setItem('pixel-beads:projects:v1', raw)
+    expect(() => readLibraryBackupSources()).toThrow(/现有作品库包含损坏或重复的记录/)
+    expect(localStorage.getItem('pixel-beads:projects:v1')).toBe(raw)
+  })
+
+  it.each(['', '{broken-draft', JSON.stringify({ ...fixture(), completed: [63] })])(
+    'refuses a complete backup when the stored draft is damaged: %s',
+    (raw) => {
+      localStorage.setItem('pixel-beads:draft:v1', raw)
+      expect(() => readLibraryBackupSources()).toThrow(/浏览器存稿已损坏/)
+      expect(localStorage.getItem('pixel-beads:draft:v1')).toBe(raw)
+    },
+  )
+
   it('reports unavailable storage and quota failures in Chinese', () => {
     vi.stubGlobal('localStorage', {
       getItem() {
@@ -255,5 +292,112 @@ describe('local project storage', () => {
     })
     expect(() => loadDraft()).toThrow(/[\u4e00-\u9fff]/)
     expect(() => saveDraft(fixture())).toThrow(/[\u4e00-\u9fff]/)
+  })
+
+  it('imports every backup entry as a fresh independent copy in one gallery write', () => {
+    const existing = { ...fixture(), name: '另一页最新稿' }
+    saveProject(existing)
+    saveDraft(existing)
+    const draftBefore = localStorage.getItem('pixel-beads:draft:v1')
+    const source = { ...fixture(), beadSize: 2.6 }
+    const before = JSON.stringify(source)
+    const writes = vi.spyOn(localStorage, 'setItem')
+    const added = importBackupProjects([source, { ...source, id: 'second', name: '第二件' }])
+    expect(writes).toHaveBeenCalledTimes(1)
+    expect(writes.mock.calls[0][0]).toBe('pixel-beads:projects:v1')
+    expect(added).toHaveLength(2)
+    expect(new Set([...added.map((project) => project.id), existing.id]).size).toBe(3)
+    expect(added[0]).toMatchObject({ name: '小狐狸', beadSize: 2.6, completed: [0] })
+    expect(added[0].createdAt).toBe(added[0].updatedAt)
+    expect(listProjects().find((project) => project.id === existing.id)).toEqual(existing)
+    expect(listProjects()).toHaveLength(3)
+    expect(localStorage.getItem('pixel-beads:draft:v1')).toBe(draftBefore)
+    added[0].cells[0] = null
+    expect(JSON.stringify(source)).toBe(before)
+    expect(listProjects().find((project) => project.id === added[0].id)!.cells[0]).toBe('A01')
+  })
+
+  it('reads the latest gallery at import time and never overwrites an incoming matching identity', () => {
+    saveProject(fixture())
+    const previouslyRead = listProjects()
+    const newer = { ...fixture(), name: '另一页更新', updatedAt: '2026-12-03T00:01:00.000Z' }
+    saveProject(newer)
+    saveProject({ ...fixture(), id: 'new-project', name: '另一页新增' })
+    const added = importBackupProjects(previouslyRead)
+    expect(added[0].id).not.toBe('test-project')
+    expect(listProjects().find((project) => project.id === 'test-project')!.name).toBe('另一页更新')
+    expect(listProjects().find((project) => project.id === 'new-project')!.name).toBe('另一页新增')
+    expect(listProjects()).toHaveLength(3)
+  })
+
+  it('does not import a valid prefix when a later backup project is invalid', () => {
+    saveProject(fixture())
+    const before = localStorage.getItem('pixel-beads:projects:v1')
+    expect(() =>
+      importBackupProjects([fixture(), { ...fixture(), id: 'bad', completed: [63] }]),
+    ).toThrow()
+    expect(localStorage.getItem('pixel-beads:projects:v1')).toBe(before)
+  })
+
+  it.each([
+    '{broken',
+    '{}',
+    JSON.stringify([fixture(), { ...fixture(), id: 'invalid', completed: [63] }]),
+    JSON.stringify([fixture(), fixture()]),
+  ])('refuses to overwrite damaged existing gallery %s', (raw) => {
+    localStorage.setItem('pixel-beads:projects:v1', raw)
+    expect(() => importBackupProjects([fixture()])).toThrow()
+    expect(localStorage.getItem('pixel-beads:projects:v1')).toBe(raw)
+  })
+
+  it('leaves the original gallery intact when its single final write exceeds quota', () => {
+    saveProject(fixture())
+    const before = localStorage.getItem('pixel-beads:projects:v1')
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    expect(() => importBackupProjects([fixture()])).toThrow(/本地保存失败/)
+    expect(localStorage.getItem('pixel-beads:projects:v1')).toBe(before)
+  })
+
+  it('rejects empty, oversized and duplicate batches without writing', () => {
+    saveProject(fixture())
+    const before = localStorage.getItem('pixel-beads:projects:v1')
+    expect(() => importBackupProjects([])).toThrow()
+    expect(() =>
+      importBackupProjects(
+        Array.from({ length: 101 }, (_, index) => ({ ...fixture(), id: `item-${index}` })),
+      ),
+    ).toThrow(/100/)
+    expect(() => importBackupProjects([fixture(), fixture()])).toThrow()
+    expect(localStorage.getItem('pixel-beads:projects:v1')).toBe(before)
+  })
+
+  it('accepts a batch within the compact 20 MB format limit even when indented JSON is larger', () => {
+    const colorId = 'A'.repeat(40)
+    const large = {
+      ...fixture(),
+      width: 128,
+      height: 128,
+      palette: [{ id: colorId, name: '红', hex: '#CC3322' }],
+      cells: Array<string>(128 * 128).fill(colorId),
+    }
+    const projects = Array.from({ length: 27 }, (_, index) => ({ ...large, id: `large-${index}` }))
+    expect(importBackupProjects(projects)).toHaveLength(27)
+    expect(listProjects()).toHaveLength(27)
+  })
+
+  it('aborts if another tab changes the gallery between preparation and the final write', () => {
+    saveProject(fixture())
+    const storage = localStorage as MemoryStorage
+    const latest = JSON.stringify([{ ...fixture(), name: '准备期间的新稿' }])
+    const read = storage.getItem.bind(storage)
+    let reads = 0
+    vi.spyOn(storage, 'getItem').mockImplementation((key) => {
+      if (key === 'pixel-beads:projects:v1' && ++reads === 2) storage.data.set(key, latest)
+      return read(key)
+    })
+    expect(() => importBackupProjects([fixture()])).toThrow(/另一标签页/)
+    expect(storage.data.get('pixel-beads:projects:v1')).toBe(latest)
   })
 })

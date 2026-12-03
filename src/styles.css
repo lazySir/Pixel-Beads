@@ -19,6 +19,111 @@
   --shadow: 0 4px 18px #39352c04;
   --radius: 14px;
 }
+.selection-tools {
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  padding: 12px 18px;
+}
+.selection-actions,
+.library-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.selection-actions .text-button {
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 10px;
+  background: var(--surface-raised);
+}
+.selection-actions button:disabled {
+  opacity: 0.45;
+}
+.selection-tools > p {
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+.selection-tools .selection-actions:last-child {
+  margin-top: 10px;
+}
+.paste-position {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.paste-position label {
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.paste-position input[type='number'] {
+  width: 70px;
+}
+.paste-transparent {
+  cursor: pointer;
+  min-height: 36px;
+}
+.paste-transparent input {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+.symbol-help {
+  margin: 0;
+  padding: 9px 18px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.color-description strong {
+  flex-wrap: wrap;
+}
+.symbol-badge {
+  font-size: 10px;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-variant-numeric: tabular-nums;
+}
+.color-id {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.resize-current-pattern {
+  margin: 8px 0 12px;
+}
+.resize-current-pattern .form-note {
+  margin: 6px 0;
+}
+@media (max-width: 760px) {
+  .selection-tools {
+    padding: 10px 12px;
+  }
+  .selection-actions .text-button {
+    min-height: 44px;
+  }
+  .selection-actions {
+    gap: 6px;
+  }
+  .library-header-actions {
+    width: 100%;
+  }
+  .library-header-actions .button {
+    flex: 1;
+  }
+}
 .availability-controls {
   display: flex;
   gap: 12px;
@@ -144,7 +249,7 @@
 }
 body {
   margin: 0;
-  min-width: 360px;
+  min-width: 320px;
 }
 button,
 input,
@@ -2264,7 +2369,7 @@ kbd {
 }
 @media (max-width: 760px) {
   body {
-    min-width: 360px;
+    min-width: 320px;
   }
   .site-header {
     height: auto;

@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Scan,
   Sun,
   Trash2,
   Undo2,
@@ -49,7 +50,7 @@ import {
 import type { ConvertOptions, Pattern, Project, RenderMode, Template, Tool } from './types'
 import { PALETTES, MARD_ATTRIBUTION } from './data/palettes'
 import { TEMPLATES } from './data/templates'
-import { countColors, replaceColor, transformPattern } from './core/pattern'
+import { countColors, replaceColor, transformPattern, resizePattern } from './core/pattern'
 import {
   createProject,
   copyProject,
@@ -86,6 +87,9 @@ import { Modal } from './components/Modal'
 import { AvailableColors } from './components/AvailableColors'
 import { availableColors, readAvailability, saveAvailability } from './lib/availableColors'
 import { CraftNavigator } from './components/CraftNavigator'
+import { SelectionTools } from './components/SelectionTools'
+import { useSelectionEditor } from './hooks/useSelectionEditor'
+import { LibraryBackup } from './components/LibraryBackup'
 
 const defaults: ConvertOptions = {
   width: 32,
@@ -105,11 +109,22 @@ const tools: { id: Tool; name: string; key: string; icon: typeof Pencil }[] = [
   { id: 'picker', name: '吸色', key: 'I', icon: Pipette },
   { id: 'line', name: '直线', key: 'L', icon: Minus },
   { id: 'rectangle', name: '矩形', key: 'R', icon: Square },
+  { id: 'select', name: '矩形选区', key: 'M', icon: Scan },
   { id: 'hand', name: '拖动画布', key: 'H', icon: Hand },
 ]
 type Page = 'studio' | 'gallery' | 'library' | 'guide'
 type Dialog =
-  'export' | 'new' | 'help' | 'replace' | 'color' | 'text' | 'crop' | 'clean' | 'available' | null
+  | 'export'
+  | 'new'
+  | 'help'
+  | 'replace'
+  | 'color'
+  | 'text'
+  | 'crop'
+  | 'clean'
+  | 'available'
+  | 'backup'
+  | null
 
 export default function App() {
   const startupError = useRef('')
@@ -151,7 +166,11 @@ export default function App() {
   )
   const [availability, setAvailability] = useState(readAvailability)
   const [saveConflict, setSaveConflict] = useState(false)
-  const [navigationTarget, setNavigationTarget] = useState<{ index: number; token: number }>()
+  const [navigationTarget, setNavigationTarget] = useState<{
+    index: number
+    token: number
+    focus?: boolean
+  }>()
   const [exportCompleted, setExportCompleted] = useState(false)
   const [exportFocus, setExportFocus] = useState(false)
   const [source, setSource] = useState<{ data: ImageData; url: string; name: string } | null>(null)
@@ -289,14 +308,15 @@ export default function App() {
   }, [project.palette, focusColor])
 
   const changePattern = useCallback(
-    (pattern: Pattern) => {
+    (pattern: Pattern, nextPaletteId?: string) => {
       history.update((previous) => {
         if (
           pattern.cells.length === previous.cells.length &&
           pattern.cells.every((c, i) => c === previous.cells[i]) &&
           pattern.width === previous.width &&
           pattern.height === previous.height &&
-          pattern.palette === previous.palette
+          pattern.palette === previous.palette &&
+          (!nextPaletteId || nextPaletteId === previous.paletteId)
         )
           return previous
         const sameDimensions =
@@ -306,11 +326,44 @@ export default function App() {
               (i) => pattern.cells[i] === previous.cells[i] && pattern.cells[i] !== null,
             )
           : []
-        return { ...previous, ...pattern, completed, updatedAt: projectModifiedAt(previous) }
+        return {
+          ...previous,
+          ...pattern,
+          paletteId: nextPaletteId ?? previous.paletteId,
+          completed,
+          updatedAt: projectModifiedAt(previous),
+        }
       })
     },
     [history.update],
   )
+  const selectionEditor = useSelectionEditor(project, changePattern, notice)
+  const startSelectionPaste = useCallback(() => {
+    if (!selectionEditor.clipboard) return
+    setTool('select')
+    setMobileTab('canvas')
+    selectionEditor.beginPaste()
+    setNavigationTarget({
+      index:
+        (selectionEditor.selection?.y ?? 0) * project.width + (selectionEditor.selection?.x ?? 0),
+      token: Date.now(),
+      focus: true,
+    })
+  }, [
+    selectionEditor.clipboard,
+    selectionEditor.beginPaste,
+    selectionEditor.selection,
+    project.width,
+  ])
+  useEffect(() => {
+    if (tool !== 'select' || crafting) {
+      selectionEditor.setSelection(null)
+      selectionEditor.cancel()
+    }
+  }, [tool, crafting, selectionEditor.setSelection, selectionEditor.cancel])
+  useEffect(() => {
+    setOptions((value) => ({ ...value, width: project.width, height: project.height }))
+  }, [project.width, project.height])
   const save = useCallback(() => {
     try {
       if (saveConflict) throw new DraftConflictError()
@@ -518,6 +571,35 @@ export default function App() {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
         return
       const mod = e.ctrlKey || e.metaKey
+      if (!crafting && (mod || e.key === 'Delete' || e.key === 'Escape')) {
+        const key = e.key.toLowerCase()
+        if (mod && key === 'c' && selectionEditor.selection && !selectionEditor.pasting) {
+          e.preventDefault()
+          selectionEditor.copy()
+          return
+        }
+        if (mod && key === 'x' && selectionEditor.selection && !selectionEditor.pasting) {
+          e.preventDefault()
+          selectionEditor.copy(true)
+          return
+        }
+        if (mod && key === 'v' && selectionEditor.clipboard) {
+          e.preventDefault()
+          startSelectionPaste()
+          return
+        }
+        if (key === 'delete' && selectionEditor.selection && !selectionEditor.pasting) {
+          e.preventDefault()
+          selectionEditor.remove()
+          return
+        }
+        if (key === 'escape') {
+          e.preventDefault()
+          if (selectionEditor.pasting) selectionEditor.cancel()
+          else selectionEditor.setSelection(null)
+          return
+        }
+      }
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) history.redo()
@@ -545,7 +627,16 @@ export default function App() {
     }
     addEventListener('keydown', shortcut)
     return () => removeEventListener('keydown', shortcut)
-  }, [dialog, page, crafting, history.undo, history.redo, save])
+  }, [
+    dialog,
+    page,
+    crafting,
+    history.undo,
+    history.redo,
+    save,
+    selectionEditor,
+    startSelectionPaste,
+  ])
 
   return (
     <div className="app-shell">
@@ -709,6 +800,13 @@ export default function App() {
                   setPaletteId(id)
                 }}
                 options={options}
+                currentSize={{ width: project.width, height: project.height }}
+                onResize={() => {
+                  cancelConversion()
+                  changePattern(resizePattern(project, options.width, options.height))
+                  setZoom(1)
+                  notice('已按最近邻调整当前图纸尺寸，可撤销恢复。')
+                }}
                 onOptions={(next) => {
                   cancelConversion()
                   setOptions(next)
@@ -841,7 +939,7 @@ export default function App() {
                       [
                         { id: 'beads', name: '拼豆' },
                         { id: 'pixels', name: '像素' },
-                        { id: 'symbols', name: '色号' },
+                        { id: 'symbols', name: '工图编号' },
                       ] as const
                     ).map((m) => (
                       <button
@@ -854,6 +952,19 @@ export default function App() {
                     ))}
                   </div>
                 </div>
+                {mode === 'symbols' && (
+                  <p className="symbol-help">
+                    格内数字对应配色清单的「图例」，与导出工图一致；完整色号见清单。
+                  </p>
+                )}
+                {!crafting && tool === 'select' && (
+                  <SelectionTools
+                    editor={selectionEditor}
+                    width={project.width}
+                    height={project.height}
+                    onPasteStart={startSelectionPaste}
+                  />
+                )}
                 {crafting && (
                   <div className="craft-banner">
                     <FocusIcon />
@@ -871,6 +982,15 @@ export default function App() {
                   zoom={zoom}
                   onZoom={setZoom}
                   navigationTarget={navigationTarget}
+                  selection={selectionEditor.selection}
+                  onSelectionChange={selectionEditor.setSelection}
+                  pastePreview={
+                    selectionEditor.preview?.ok ? selectionEditor.preview.pattern : null
+                  }
+                  pasteOrigin={selectionEditor.origin}
+                  pasteSize={selectionEditor.pasting ? selectionEditor.clipboard : null}
+                  onPastePosition={selectionEditor.position}
+                  onPasteCommit={selectionEditor.commit}
                   brush={brush}
                   mirror={mirror}
                   crafting={crafting}
@@ -1034,6 +1154,7 @@ export default function App() {
                       setNavigationTarget((previous) => ({
                         index,
                         token: (previous?.token ?? 0) + 1,
+                        focus: true,
                       }))
                       setHover([index % project.width, Math.floor(index / project.width)])
                     }}
@@ -1175,10 +1296,16 @@ export default function App() {
                   每一颗灵感，都值得好好收藏。作品保存在当前浏览器。
                 </p>
               </div>
-              <button className="button primary" onClick={() => fileInput.current?.click()}>
-                <FolderOpen size={17} />
-                导入项目
-              </button>
+              <div className="library-header-actions">
+                <button className="button secondary" onClick={() => setDialog('backup')}>
+                  <Download size={17} />
+                  作品库备份
+                </button>
+                <button className="button primary" onClick={() => fileInput.current?.click()}>
+                  <FolderOpen size={17} />
+                  导入项目
+                </button>
+              </div>
             </div>
             {library.length ? (
               <div className="template-grid library-grid">
@@ -1296,6 +1423,17 @@ export default function App() {
         </a>{' '}
         · 屏幕色仅供参考，请以实物色卡为准。
       </div>
+      {dialog === 'backup' && (
+        <LibraryBackup
+          current={project}
+          onClose={() => setDialog(null)}
+          onImported={(projects) => {
+            setLibrary(projects)
+            setDialog(null)
+            notice('备份已作为新副本加入「我的作品」，当前图纸仍保留。')
+          }}
+        />
+      )}
       {dialog === 'text' && (
         <TextCreator
           palette={palette.colors}
@@ -1509,7 +1647,7 @@ export default function App() {
                 id: 'png',
                 icon: Image,
                 title: '高清 PNG 图片',
-                text: '分享你的作品，保留当前拼豆 / 像素 / 色号样式',
+                text: '保留拼豆 / 像素样式；工图编号模式自动附上坐标和图例',
               },
               {
                 id: 'print',
@@ -1572,6 +1710,10 @@ export default function App() {
               ['撤销', 'Ctrl / ⌘ Z'],
               ['重做', 'Ctrl / ⌘ ⇧ Z'],
               ['保存作品', 'Ctrl / ⌘ S'],
+              ['复制 / 剪切选区', 'Ctrl / ⌘ C / X'],
+              ['预览粘贴', 'Ctrl / ⌘ V'],
+              ['扩展选区', 'Shift + 方向键'],
+              ['确认 / 取消粘贴', 'Enter / Esc'],
               ['缩放画布', '＋ / −'],
               ['适应画布', '0'],
             ].map(([name, key]) => (
@@ -1705,7 +1847,7 @@ function Guide({ onStart }: { onStart: () => void }) {
           {
             icon: Pencil,
             title: '添一点创意',
-            text: '用画笔修整轮廓、填充大色块，或替换颜色、清理杂点。对称绘制适合爱心、徽章和小动物。',
+            text: '用画笔修整轮廓、填充大色块，框选并复制重复图案，或替换颜色、清理杂点。对称绘制适合爱心、徽章和小动物。',
           },
           {
             icon: CheckCheck,
@@ -1755,6 +1897,22 @@ function Guide({ onStart }: { onStart: () => void }) {
             </p>
           </details>
           <details>
+            <summary>怎样复制一部分图案？</summary>
+            <p>
+              选择「矩形选区」拖动框选，或聚焦画布后按 Shift +
+              方向键。复制后可在本页其它作品中粘贴，点击画布或输入行列调整位置，确认后才写入。
+              默认跳过透明格，可勾选「透明格覆盖目标」擦除原内容。超出边缘的部分会裁去；剪切、删除和确认粘贴均可撤销。
+              剪贴板只在当前页面保留，刷新后清空。
+            </p>
+          </details>
+          <details>
+            <summary>怎样一次备份所有作品？</summary>
+            <p>
+              在「我的作品」打开「作品库备份」，导出全部收藏、浏览器存稿和当前画面的不同版本。
+              换设备后在同一入口选择文件，核对清单后作为新副本导入。备份包含图纸、色卡、豆径和进度；原图、撤销历史和偏好设置不在其中。
+            </p>
+          </details>
+          <details>
             <summary>能在手机上用吗？</summary>
             <p>
               可以。手机端通过「素材与设置 / 创作画布 /
@@ -1770,7 +1928,7 @@ function Guide({ onStart }: { onStart: () => void }) {
           <ul>
             <li>自动存稿保存在当前浏览器。</li>
             <li>「保存作品」可收藏多个项目。</li>
-            <li>清理浏览器数据前，请导出 JSON 备份。</li>
+            <li>清理浏览器数据前，请在「我的作品」导出作品库备份。</li>
             <li>首次打开完成缓存后，可以离线继续使用。</li>
             <li>图片支持 PNG、JPG、WebP、GIF 静态画面，最大 20 MB。</li>
           </ul>

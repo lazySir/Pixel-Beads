@@ -265,3 +265,70 @@ test('a subdirectory deployment waits to update until old pages close and cleans
     )
   }
 })
+
+test('selection editing and whole-library backup work offline without replacing the draft', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/')
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, {
+    timeout: 20_000,
+  })
+  await context.setOffline(true)
+  await page.reload()
+  const project = {
+    id: 'offline-selection',
+    name: '断网选区与备份',
+    width: 8,
+    height: 8,
+    cells: ['R', ...Array(63).fill(null)],
+    palette: [{ id: 'R', name: '红', hex: '#ff0000' }],
+    paletteId: 'custom',
+    completed: [0],
+    beadSize: 5,
+    createdAt: '2026-12-03T00:00:00.000Z',
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  }
+  await page.getByLabel('导入项目文件', { exact: true }).setInputFiles({
+    name: 'offline.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(project)),
+  })
+  await expect(page.getByTestId('bead-count')).toHaveText('1')
+  await page.getByRole('button', { name: '矩形选区', exact: true }).click()
+  const canvas = page.getByTestId('bead-canvas')
+  await canvas.click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('Control+c')
+  await page.keyboard.press('Control+v')
+  await expect(canvas).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('bead-count')).toHaveText('2')
+  await page.getByRole('button', { name: '保存作品', exact: true }).click()
+  const before = await page.evaluate(() => ({
+    draft: localStorage.getItem('pixel-beads:draft:v1'),
+    count: JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!).length,
+  }))
+  await page.getByRole('button', { name: '我的作品', exact: true }).click()
+  await page.getByRole('button', { name: '作品库备份', exact: true }).click()
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出全部作品', exact: true }).click()
+  const download = await downloadPromise
+  const bytes = readFileSync((await download.path())!)
+  const backup = JSON.parse(bytes.toString('utf8'))
+  expect(backup.format).toBe('pixel-beads-library')
+  expect(backup.projects).toHaveLength(before.count)
+  await page
+    .getByLabel('导入作品库备份', { exact: true })
+    .setInputFiles({ name: 'offline-backup.json', mimeType: 'application/json', buffer: bytes })
+  await page.getByRole('button', { name: '作为新副本导入', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const after = await page.evaluate(() => ({
+    draft: localStorage.getItem('pixel-beads:draft:v1'),
+    count: JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!).length,
+  }))
+  expect(after.draft).toBe(before.draft)
+  expect(after.count).toBe(before.count * 2)
+  await page.reload()
+  await expect(page.getByTestId('bead-count')).toHaveText('2')
+})

@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent } from 'react'
 import type { Pattern, Project, RenderMode, Tool } from '../types'
 import { floodFill, lineIndices, rectangleIndices, paintCells } from '../core/pattern'
 import { contrastText } from '../core/color'
+import { normalizeSelection, type SelectionRect } from '../core/selection'
+import { colorSymbol } from '../core/symbols'
 
 interface Props {
   project: Project
@@ -16,7 +18,14 @@ interface Props {
   mirror: boolean
   crafting: boolean
   focusColor: string | null
-  navigationTarget?: { index: number; token: number }
+  navigationTarget?: { index: number; token: number; focus?: boolean }
+  selection?: SelectionRect | null
+  onSelectionChange?: (rect: SelectionRect | null) => void
+  pastePreview?: Pattern | null
+  pasteOrigin?: { x: number; y: number }
+  pasteSize?: { width: number; height: number } | null
+  onPastePosition?: (x: number, y: number) => void
+  onPasteCommit?: () => void
   onZoom?: (zoom: number) => void
   onChange: (pattern: Pattern) => void
   onPick: (color: string) => void
@@ -29,14 +38,18 @@ export function BeadCanvas(p: Props) {
   const viewport = useRef<HTMLDivElement>(null)
   const [available, setAvailable] = useState({ width: 640, height: 480 })
   const [draft, setDraft] = useState<Pattern | null>(null)
+  const [selectionDraft, setSelectionDraft] = useState<SelectionRect | null>(null)
+  const selectionAnchor = useRef<[number, number] | null>(null)
+  const overlayId = useId().replace(/:/g, '')
   const [cursor, setCursor] = useState<[number, number]>([0, 0])
   const [targetMarker, setTargetMarker] = useState<number | null>(null)
   const followCursor = useRef(false)
   const lastNavigation = useRef<Props['navigationTarget']>(undefined)
+  const lastFocusedNavigation = useRef<{ projectId: string; token: number } | null>(null)
   const navigationActive = useRef(false)
   const stroke = useRef<{
     pointerId: number
-    action: Tool | 'complete'
+    action: Tool | 'complete' | 'paste'
     start: [number, number]
     last: [number, number]
     pattern: Pattern
@@ -70,8 +83,30 @@ export function BeadCanvas(p: Props) {
     pendingAnchor.current = null
     multitouch.current = false
     setDraft(null)
-  }, [p.project, p.tool, p.crafting, p.color, p.brush, p.mirror, p.focusColor])
-  const pattern = draft || p.project
+    setSelectionDraft(null)
+    selectionAnchor.current = null
+  }, [p.project, p.tool, p.crafting, p.color, p.brush, p.mirror, p.focusColor, !!p.pasteSize])
+  useEffect(() => {
+    if (!p.selection) selectionAnchor.current = null
+  }, [p.selection])
+  const pasting = !!(p.pasteSize && p.pasteOrigin)
+  const pattern = draft || p.pastePreview || p.project
+  const selectedArea = selectionDraft || p.selection
+  const pasteArea = pasting ? { ...p.pasteOrigin!, ...p.pasteSize! } : null
+  const visiblePaste = pasteArea
+    ? normalizeSelection(
+        pattern.width,
+        pattern.height,
+        pasteArea.x,
+        pasteArea.y,
+        pasteArea.x + pasteArea.width - 1,
+        pasteArea.y + pasteArea.height - 1,
+      )
+    : null
+  const clippedPaste = pasteArea
+    ? pasteArea.width * pasteArea.height -
+      (visiblePaste ? visiblePaste.width * visiblePaste.height : 0)
+    : 0
   const cell =
     Math.max(
       1,
@@ -128,14 +163,24 @@ export function BeadCanvas(p: Props) {
     const x = target.index % p.project.width
     const y = Math.floor(target.index / p.project.width)
     const bounds = board.getBoundingClientRect()
+    if (!bounds.width || !bounds.height) return
     const area = view.getBoundingClientRect()
     view.scrollLeft += bounds.left + (x + 0.5) * cell - area.left - view.clientWidth / 2
     view.scrollTop += bounds.top + (y + 0.5) * cell - area.top - view.clientHeight / 2
     setCursor([x, y])
     setTargetMarker(target.index)
+    if (
+      target.focus &&
+      (lastFocusedNavigation.current?.token !== target.token ||
+        lastFocusedNavigation.current.projectId !== p.project.id)
+    ) {
+      board.focus({ preventScroll: true })
+      lastFocusedNavigation.current = { projectId: p.project.id, token: target.token }
+    }
   }, [
     p.navigationTarget?.index,
     p.navigationTarget?.token,
+    p.navigationTarget?.focus,
     p.project.id,
     p.project.width,
     p.project.height,
@@ -201,7 +246,12 @@ export function BeadCanvas(p: Props) {
           ctx.font = `600 ${Math.max(6, cell * 0.3)}px system-ui`
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
-          ctx.fillText(c.id.replace(/^PB0?/, ''), (x + 0.5) * cell, (y + 0.52) * cell, cell - 1)
+          ctx.fillText(
+            colorSymbol(pattern.palette, c.id),
+            (x + 0.5) * cell,
+            (y + 0.52) * cell,
+            cell - 1,
+          )
         }
         if (p.crafting && done.has(i)) {
           ctx.globalAlpha = 0.72
@@ -278,17 +328,18 @@ export function BeadCanvas(p: Props) {
     targetMarker,
   ])
 
-  const position = (e: ReactPointerEvent): [number, number] => {
+  const rawPosition = (e: ReactPointerEvent): [number, number] => {
     const r = canvas.current!.getBoundingClientRect()
     return [
-      Math.max(
-        0,
-        Math.min(pattern.width - 1, Math.floor(((e.clientX - r.left) / r.width) * pattern.width)),
-      ),
-      Math.max(
-        0,
-        Math.min(pattern.height - 1, Math.floor(((e.clientY - r.top) / r.height) * pattern.height)),
-      ),
+      Math.floor(((e.clientX - r.left) / r.width) * pattern.width),
+      Math.floor(((e.clientY - r.top) / r.height) * pattern.height),
+    ]
+  }
+  const position = (e: ReactPointerEvent): [number, number] => {
+    const [x, y] = rawPosition(e)
+    return [
+      Math.max(0, Math.min(pattern.width - 1, x)),
+      Math.max(0, Math.min(pattern.height - 1, y)),
     ]
   }
   const expand = (indices: number[]) => {
@@ -319,6 +370,7 @@ export function BeadCanvas(p: Props) {
   const discardStroke = () => {
     stroke.current = null
     setDraft(null)
+    setSelectionDraft(null)
   }
   const beginGesture = () => {
     const entries = [...touches.current.entries()]
@@ -369,7 +421,13 @@ export function BeadCanvas(p: Props) {
     if (!active || active.pointerId !== e.pointerId) return
     discardStroke()
     if (cancelled) return
-    if (active.action === 'complete') {
+    if (active.action === 'select') {
+      p.onSelectionChange?.(
+        normalizeSelection(pattern.width, pattern.height, ...active.start, ...position(e)),
+      )
+    } else if (active.action === 'paste') {
+      p.onPastePosition?.(...rawPosition(e))
+    } else if (active.action === 'complete') {
       const index = active.start[1] * pattern.width + active.start[0]
       if (!p.focusColor || p.project.cells[index] === p.focusColor) p.onComplete([index])
     } else if (active.action === 'picker') {
@@ -394,10 +452,16 @@ export function BeadCanvas(p: Props) {
     }
     if (stroke.current || multitouch.current) return
     const pos = position(e)
+    selectionAnchor.current = null
     setCursor(pos)
     setTargetMarker(null)
-    const action = p.crafting ? 'complete' : p.tool
-    const edits = action !== 'complete' && action !== 'picker' && action !== 'hand'
+    const action = pasting ? 'paste' : p.crafting ? 'complete' : p.tool
+    const edits =
+      action !== 'complete' &&
+      action !== 'picker' &&
+      action !== 'hand' &&
+      action !== 'select' &&
+      action !== 'paste'
     const next = edits ? apply(p.project, pos, pos) : p.project
     stroke.current = {
       pointerId: e.pointerId,
@@ -412,6 +476,8 @@ export function BeadCanvas(p: Props) {
       scrollY: viewport.current!.scrollTop,
     }
     if (edits) setDraft(next)
+    if (action === 'select')
+      setSelectionDraft(normalizeSelection(pattern.width, pattern.height, ...pos, ...pos))
   }
   const move = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'touch' && touches.current.has(e.pointerId)) {
@@ -425,6 +491,12 @@ export function BeadCanvas(p: Props) {
     p.onHover(...pos)
     const s = stroke.current
     if (!s || s.pointerId !== e.pointerId) return
+    if (s.action === 'select') {
+      s.last = pos
+      setSelectionDraft(normalizeSelection(pattern.width, pattern.height, ...s.start, ...pos))
+      return
+    }
+    if (s.action === 'paste') return
     if (s.action === 'hand') {
       viewport.current!.scrollLeft = s.scrollX - e.clientX + s.panX
       viewport.current!.scrollTop = s.scrollY - e.clientY + s.panY
@@ -439,6 +511,7 @@ export function BeadCanvas(p: Props) {
     setDraft(next)
   }
   const keyboard = (e: KeyboardEvent<HTMLCanvasElement>) => {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
     const moves: Record<string, [number, number]> = {
       ArrowLeft: [-1, 0],
       ArrowRight: [1, 0],
@@ -451,20 +524,44 @@ export function BeadCanvas(p: Props) {
       followCursor.current = true
       navigationActive.current = false
       setTargetMarker(null)
-      setCursor(([x, y]) => [
-        Math.max(0, Math.min(pattern.width - 1, x + dx)),
-        Math.max(0, Math.min(pattern.height - 1, y + dy)),
-      ])
+      if (pasting) {
+        const x = p.pasteOrigin!.x + dx
+        const y = p.pasteOrigin!.y + dy
+        p.onPastePosition?.(x, y)
+        setCursor([
+          Math.max(0, Math.min(pattern.width - 1, x)),
+          Math.max(0, Math.min(pattern.height - 1, y)),
+        ])
+      } else {
+        const next: [number, number] = [
+          Math.max(0, Math.min(pattern.width - 1, cursor[0] + dx)),
+          Math.max(0, Math.min(pattern.height - 1, cursor[1] + dy)),
+        ]
+        if (p.tool === 'select' && !p.crafting && e.shiftKey) {
+          selectionAnchor.current ??= cursor
+          p.onSelectionChange?.(
+            normalizeSelection(pattern.width, pattern.height, ...selectionAnchor.current, ...next),
+          )
+        } else selectionAnchor.current = null
+        setCursor(next)
+      }
       return
     }
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault()
-      if (p.crafting) {
+      if (pasting) {
+        if (e.key === 'Enter' && !e.repeat) p.onPasteCommit?.()
+      } else if (p.crafting) {
         const index = cursor[1] * pattern.width + cursor[0]
         if (!p.focusColor || p.project.cells[index] === p.focusColor) p.onComplete([index])
       } else if (p.tool === 'picker') {
         const c = pattern.cells[cursor[1] * pattern.width + cursor[0]]
         if (c) p.onPick(c)
+      } else if (p.tool === 'select') {
+        selectionAnchor.current = cursor
+        p.onSelectionChange?.(
+          normalizeSelection(pattern.width, pattern.height, ...cursor, ...cursor),
+        )
       } else if (p.tool !== 'hand') p.onChange(apply(p.project, cursor, cursor))
     }
   }
@@ -490,7 +587,7 @@ export function BeadCanvas(p: Props) {
             }}
             tabIndex={0}
             role="img"
-            aria-label={`拼豆画布，${pattern.width}乘${pattern.height}格。方向键移动，空格绘制，当前第${cursor[1] + 1}行第${cursor[0] + 1}列`}
+            aria-label={`拼豆画布，${pattern.width}乘${pattern.height}格。${pasting ? `粘贴预览，方向键移动，Enter确认，Esc取消，越界${clippedPaste}格。` : p.tool === 'select' && !p.crafting ? '方向键移动，Shift加方向键框选，空格选择当前格。' : '方向键移动，空格绘制。'}当前第${cursor[1] + 1}行第${cursor[0] + 1}列`}
             onPointerDown={down}
             onPointerMove={move}
             onPointerUp={(e) => finish(e)}
@@ -499,6 +596,103 @@ export function BeadCanvas(p: Props) {
             onKeyDown={keyboard}
             onFocus={() => setCursor((c) => [...c])}
           />
+          <svg
+            width={width}
+            height={height}
+            viewBox={`0 0 ${width} ${height}`}
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              overflow: 'visible',
+              pointerEvents: 'none',
+            }}
+          >
+            <defs>
+              <pattern
+                id={`paste-overflow-${overlayId}`}
+                width="8"
+                height="8"
+                patternUnits="userSpaceOnUse"
+                patternTransform="rotate(45)"
+              >
+                <rect width="8" height="8" fill="#be56381a" />
+                <line x1="0" y1="0" x2="0" y2="8" stroke="#be5638" strokeWidth="2" />
+              </pattern>
+              <mask
+                id={`paste-outside-${overlayId}`}
+                x={(pasteArea?.x ?? 0) * cell}
+                y={(pasteArea?.y ?? 0) * cell}
+                width={(pasteArea?.width ?? 1) * cell}
+                height={(pasteArea?.height ?? 1) * cell}
+                maskUnits="userSpaceOnUse"
+              >
+                <rect
+                  x={(pasteArea?.x ?? 0) * cell}
+                  y={(pasteArea?.y ?? 0) * cell}
+                  width={(pasteArea?.width ?? 1) * cell}
+                  height={(pasteArea?.height ?? 1) * cell}
+                  fill="white"
+                />
+                <rect width={width} height={height} fill="black" />
+              </mask>
+            </defs>
+            {selectedArea && !pasting && (
+              <g data-testid="selection-outline">
+                <rect
+                  x={selectedArea.x * cell}
+                  y={selectedArea.y * cell}
+                  width={selectedArea.width * cell}
+                  height={selectedArea.height * cell}
+                  fill="#48756118"
+                  stroke="white"
+                  strokeWidth="3"
+                />
+                <rect
+                  x={selectedArea.x * cell}
+                  y={selectedArea.y * cell}
+                  width={selectedArea.width * cell}
+                  height={selectedArea.height * cell}
+                  fill="none"
+                  stroke="#254e3c"
+                  strokeWidth="1.5"
+                  strokeDasharray="6 4"
+                />
+              </g>
+            )}
+            {pasteArea && (
+              <g data-testid="paste-outline">
+                <rect
+                  x={pasteArea.x * cell}
+                  y={pasteArea.y * cell}
+                  width={pasteArea.width * cell}
+                  height={pasteArea.height * cell}
+                  fill="#d27b2412"
+                  stroke="white"
+                  strokeWidth="3"
+                />
+                <rect
+                  x={pasteArea.x * cell}
+                  y={pasteArea.y * cell}
+                  width={pasteArea.width * cell}
+                  height={pasteArea.height * cell}
+                  fill={`url(#paste-overflow-${overlayId})`}
+                  mask={`url(#paste-outside-${overlayId})`}
+                />
+                <rect
+                  x={pasteArea.x * cell}
+                  y={pasteArea.y * cell}
+                  width={pasteArea.width * cell}
+                  height={pasteArea.height * cell}
+                  fill="none"
+                  stroke="#b85a2d"
+                  strokeWidth="2"
+                  strokeDasharray="6 4"
+                />
+              </g>
+            )}
+          </svg>
         </div>
       </div>
     </div>

@@ -4,6 +4,8 @@ import { projectAttribution } from './attribution'
 const DRAFT_KEY = 'pixel-beads:draft:v1'
 const PROJECTS_KEY = 'pixel-beads:projects:v1'
 const MAX_JSON_BYTES = 2 * 1024 * 1024
+export const MAX_BACKUP_PROJECTS = 100
+export const MAX_BACKUP_BYTES = 20 * 1024 * 1024
 const PROJECT_FIELDS = [
   'id',
   'name',
@@ -339,4 +341,78 @@ export function saveProject(project: Project, expected?: Project | null): void {
 
 export function deleteProject(id: string): void {
   writeStorage(PROJECTS_KEY, JSON.stringify(listProjects().filter((project) => project.id !== id)))
+}
+
+function parseCompleteLibrary(raw: string | null): Project[] {
+  try {
+    const existing: unknown = raw === null ? [] : JSON.parse(raw)
+    if (!Array.isArray(existing)) throw new Error()
+    const ids = new Set<string>()
+    return existing.map((entry) => {
+      const project = validateProject(entry)
+      if (ids.has(project.id)) throw new Error()
+      ids.add(project.id)
+      return project
+    })
+  } catch {
+    throw new Error(
+      '现有作品库包含损坏或重复的记录，无法完整备份或导入。原数据已保留；请逐件打开可读取的作品并导出项目文件。',
+    )
+  }
+}
+
+/** A complete backup must fail visibly instead of silently skipping damaged records. */
+export function readLibraryBackupSources(): { projects: Project[]; draft: Project | null } {
+  const projects = parseCompleteLibrary(readStorage(PROJECTS_KEY)).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  )
+  const rawDraft = readStorage(DRAFT_KEY)
+  let draft: Project | null = null
+  if (rawDraft !== null) {
+    try {
+      draft = parseProject(rawDraft)
+    } catch {
+      throw new Error(
+        '浏览器存稿已损坏，无法生成完整备份。原数据已保留；可先使用「导出」保存当前画面的项目文件。',
+      )
+    }
+  }
+  return { projects, draft }
+}
+
+/** Validate the whole batch, then add fresh copies in a single storage write. */
+export function importBackupProjects(projects: Project[]): Project[] {
+  if (!Array.isArray(projects) || !projects.length) throw new Error('备份中没有可导入的作品。')
+  if (projects.length > MAX_BACKUP_PROJECTS) throw new Error('每次最多导入 100 件作品。')
+  const seen = new Set<string>()
+  let bytes = 0
+  const validated = projects.map((project) => {
+    const json = serializeProject(project)
+    bytes += new TextEncoder().encode(JSON.stringify(JSON.parse(json))).byteLength
+    if (bytes > MAX_BACKUP_BYTES) throw new Error('备份内容过大，最多支持 20 MB。')
+    const valid = parseProject(json)
+    if (seen.has(valid.id)) throw new Error('备份中的作品编号重复，请检查文件。')
+    seen.add(valid.id)
+    return valid
+  })
+  const raw = readStorage(PROJECTS_KEY)
+  const current = parseCompleteLibrary(raw)
+  const ids = new Set([
+    ...current.map((project) => project.id),
+    ...validated.map((project) => project.id),
+  ])
+  const copies = validated.map((project) => {
+    let copy = copyProject(project)
+    let attempts = 0
+    while (ids.has(copy.id)) {
+      if (++attempts > 10) throw new Error('无法生成新的作品编号，请重试。')
+      copy = copyProject(project)
+    }
+    ids.add(copy.id)
+    return copy
+  })
+  const merged = JSON.stringify([...copies, ...current])
+  if (readStorage(PROJECTS_KEY) !== raw) throw new DraftConflictError()
+  writeStorage(PROJECTS_KEY, merged)
+  return copies
 }
