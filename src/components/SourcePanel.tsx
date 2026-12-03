@@ -1,0 +1,329 @@
+import { useRef, useState } from 'react'
+import {
+  Upload,
+  ImagePlus,
+  ChevronDown,
+  WandSparkles,
+  SlidersHorizontal,
+  LockKeyhole,
+  UnlockKeyhole,
+  Plus,
+  FileUp,
+  ShieldCheck,
+  Crop,
+  Type,
+  Paintbrush,
+} from 'lucide-react'
+import type { ConvertOptions, Palette, Template } from '../types'
+import { PatternPreview } from './PatternPreview'
+
+export function SourcePanel({
+  palettes,
+  paletteId,
+  onPalette,
+  options,
+  onOptions,
+  image,
+  imageName,
+  onFile,
+  onConvert,
+  busy,
+  onNew,
+  onImport,
+  templates,
+  onTemplate,
+  onGallery,
+  onText,
+  onCrop,
+  onRemap,
+}: {
+  palettes: Palette[]
+  paletteId: string
+  onPalette: (id: string) => void
+  options: ConvertOptions
+  onOptions: (options: ConvertOptions) => void
+  image: string | null
+  imageName: string
+  onFile: (file: File) => void
+  onConvert: () => void
+  busy: boolean
+  onNew: () => void
+  onImport: () => void
+  templates: Template[]
+  onTemplate: (template: Template) => void
+  onGallery: () => void
+  onText: () => void
+  onCrop: () => void
+  onRemap: () => void
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const [locked, setLocked] = useState(true)
+  const patch = (key: keyof ConvertOptions, value: number | boolean) =>
+    onOptions({ ...options, [key]: value })
+  const dimension = (key: 'width' | 'height', value: number) => {
+    const size = Math.max(8, Math.min(128, Math.round(value) || 8))
+    const other = key === 'width' ? 'height' : 'width'
+    onOptions({
+      ...options,
+      [key]: size,
+      ...(locked
+        ? {
+            [other]: Math.max(8, Math.min(128, Math.round((size / options[key]) * options[other]))),
+          }
+        : {}),
+    })
+  }
+  return (
+    <aside className="panel source-panel" aria-label="图纸设置">
+      <div className="panel-heading">
+        <span className="step-badge">01</span>
+        <h2>从灵感开始</h2>
+        <ImagePlus size={17} />
+      </div>
+      <input
+        ref={input}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        className="sr-only"
+        aria-label="上传图片"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          if (file) onFile(file)
+          e.target.value = ''
+        }}
+      />
+      <button
+        className={`upload-zone ${dragging ? 'dragging' : ''} ${image ? 'has-image' : ''}`}
+        onClick={() => input.current?.click()}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setDragging(true)
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragging(false)
+          const file = e.dataTransfer.files[0]
+          if (file) onFile(file)
+        }}
+      >
+        {image ? (
+          <img src={image} alt="待转换的原图" />
+        ) : (
+          <span className="upload-icon">
+            <Upload size={24} strokeWidth={1.6} />
+          </span>
+        )}
+        <strong>{image ? '更换图片' : '点击或拖入图片'}</strong>
+        <span>{image ? imageName : '把喜欢的照片，变成拼豆图纸'}</span>
+        <small>PNG · JPG · WebP · GIF / 最大 20 MB</small>
+      </button>
+      <div className="source-actions">
+        <button onClick={onNew}>
+          <Plus size={15} />
+          空白创作
+        </button>
+        <button onClick={onText}>
+          <Type size={15} />
+          文字图案
+        </button>
+        <button onClick={onImport}>
+          <FileUp size={15} />
+          导入
+        </button>
+      </div>
+      {image && (
+        <button className="crop-source-button" onClick={onCrop}>
+          <Crop size={14} />
+          裁切图片，聚焦主体
+        </button>
+      )}
+      <div className="section-divider" />
+      <div className="section-label">
+        <h3>图纸尺寸</h3>
+        <span>8–128 格</span>
+      </div>
+      <div className="size-presets">
+        {[24, 32, 48, 64].map((size) => (
+          <button
+            key={size}
+            className={options.width === size && options.height === size ? 'active' : ''}
+            onClick={() => onOptions({ ...options, width: size, height: size })}
+          >
+            {size} × {size}
+          </button>
+        ))}
+      </div>
+      <div className="dimensions">
+        <label>
+          宽度
+          <input
+            type="number"
+            min={8}
+            max={128}
+            value={options.width}
+            onChange={(e) => dimension('width', Number(e.target.value))}
+          />
+        </label>
+        <button
+          className={`icon-button ${locked ? 'active' : ''}`}
+          title={locked ? '解除比例锁定' : '锁定宽高比例'}
+          aria-label={locked ? '解除比例锁定' : '锁定宽高比例'}
+          onClick={() => setLocked(!locked)}
+        >
+          {locked ? <LockKeyhole size={16} /> : <UnlockKeyhole size={16} />}
+        </button>
+        <label>
+          高度
+          <input
+            type="number"
+            min={8}
+            max={128}
+            value={options.height}
+            onChange={(e) => dimension('height', Number(e.target.value))}
+          />
+        </label>
+      </div>
+      <label className="field-label" htmlFor="palette-select">
+        转换色卡
+      </label>
+      <div className="select-wrap">
+        <select id="palette-select" value={paletteId} onChange={(e) => onPalette(e.target.value)}>
+          {palettes.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={15} />
+      </div>
+      <button className="remap-button" onClick={onRemap}>
+        <Paintbrush size={12} />
+        将当前图纸匹配到此色卡
+      </button>
+      <div className="range-label">
+        <label htmlFor="max-colors">最大颜色数</label>
+        <output>
+          {options.maxColors}
+          <small> 色</small>
+        </output>
+      </div>
+      <input
+        id="max-colors"
+        type="range"
+        min="2"
+        max="48"
+        value={options.maxColors}
+        onChange={(e) => patch('maxColors', +e.target.value)}
+      />
+      <div className="range-captions">
+        <span>简洁易拼</span>
+        <span>保留细节</span>
+      </div>
+      <details className="advanced">
+        <summary>
+          <SlidersHorizontal size={15} />
+          图像优化
+          <ChevronDown size={14} />
+        </summary>
+        <div className="advanced-body">
+          {(['brightness', 'contrast', 'saturation'] as const).map((key, i) => (
+            <label key={key} className="adjustment">
+              {['亮度', '对比度', '饱和度'][i]}
+              <output>{options[key]}</output>
+              <input
+                aria-label={['亮度', '对比度', '饱和度'][i]}
+                type="range"
+                min="-100"
+                max="100"
+                value={options[key]}
+                onChange={(e) => patch(key, +e.target.value)}
+              />
+            </label>
+          ))}
+          <label className="check-line">
+            <input
+              type="checkbox"
+              checked={options.dithering}
+              onChange={(e) => patch('dithering', e.target.checked)}
+            />
+            <span>
+              抖动优化<small>用相邻颜色模拟平滑过渡</small>
+            </span>
+          </label>
+          <label className="check-line">
+            <input
+              type="checkbox"
+              checked={options.removeBackground}
+              onChange={(e) => patch('removeBackground', e.target.checked)}
+            />
+            <span>
+              去除边缘背景<small>适合纯色背景的图片</small>
+            </span>
+          </label>
+          {options.removeBackground && (
+            <label className="adjustment">
+              背景容差<output>{options.backgroundTolerance}</output>
+              <input
+                aria-label="背景容差"
+                type="range"
+                min="0"
+                max="100"
+                value={options.backgroundTolerance}
+                onChange={(e) => patch('backgroundTolerance', +e.target.value)}
+              />
+            </label>
+          )}
+          <button
+            className="text-button"
+            onClick={() =>
+              onOptions({
+                ...options,
+                brightness: 0,
+                contrast: 0,
+                saturation: 0,
+                dithering: false,
+                removeBackground: false,
+              })
+            }
+          >
+            重置图像优化
+          </button>
+        </div>
+      </details>
+      <button
+        className="button primary convert-button"
+        disabled={!image || busy}
+        onClick={onConvert}
+      >
+        <WandSparkles size={17} className={busy ? 'spin' : ''} />
+        {busy ? '正在生成图纸…' : '生成拼豆图纸'}
+      </button>
+      <div className="privacy-note">
+        <ShieldCheck size={13} />
+        图片仅在你的设备上处理
+      </div>
+      <div className="section-divider" />
+      <div className="section-label">
+        <h3>试试这些灵感</h3>
+        <button className="text-button" onClick={onGallery}>
+          全部 →
+        </button>
+      </div>
+      <div className="mini-templates">
+        {templates.slice(0, 3).map((t) => (
+          <button
+            key={t.id}
+            onClick={() => onTemplate(t)}
+            title={`使用${t.name}模板`}
+            style={{ background: t.background }}
+          >
+            <PatternPreview pattern={t.pattern} label={t.name} />
+            <span>{t.name}</span>
+          </button>
+        ))}
+      </div>
+    </aside>
+  )
+}

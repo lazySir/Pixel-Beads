@@ -1,0 +1,23 @@
+{
+  "id": "./",
+  "name": "Pixel Beads · 拼豆工坊",
+  "short_name": "拼豆工坊",
+  "description": "把喜欢的日常拼成小小美好。图片转拼豆、像素创作与材料清单，全部在本机完成。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fcfaf7",
+  "theme_color": "#fcfaf7",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "categories": ["graphics", "design", "lifestyle"]
+}

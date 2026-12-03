@@ -1,0 +1,267 @@
+import { test, expect } from '@playwright/test'
+import { readFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { extname, resolve, sep } from 'node:path'
+
+test('the production manifest covers the converter and verifies every bundled file', async () => {
+  const manifest = JSON.parse(readFileSync(resolve('dist/precache-manifest.json'), 'utf8')) as {
+    version: string
+    assets: { url: string; revision: string }[]
+  }
+  expect(manifest.version).toMatch(/^[a-f0-9]{20}$/)
+  expect(manifest.assets.some((asset) => /convert\.worker.*\.js$/.test(asset.url))).toBe(true)
+  expect(manifest.assets.some((asset) => asset.url === './index.html')).toBe(true)
+  const filesIn = (directory: string): string[] =>
+    readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory()
+        ? filesIn(resolve(directory, entry.name))
+        : [resolve(directory, entry.name)],
+    )
+  const allBuiltFiles = filesIn(resolve('dist'))
+    .filter((file) => !['sw.js', 'precache-manifest.json'].includes(file.split(sep).at(-1)!))
+    .sort()
+  expect(manifest.assets.map((asset) => resolve('dist', asset.url)).sort()).toEqual(allBuiltFiles)
+  for (const asset of manifest.assets) {
+    const bytes = readFileSync(resolve('dist', asset.url))
+    expect(createHash('sha256').update(bytes).digest('hex'), asset.url).toBe(asset.revision)
+  }
+})
+
+test('first offline visit can load the lazy conversion worker and preserve editing', async ({
+  page,
+  context,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '让灵感，一颗颗成真。' })).toBeVisible()
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, {
+    timeout: 20_000,
+  })
+  expect(page.workers()).toHaveLength(0)
+
+  const precached = await page.evaluate(async () => {
+    const keys = await caches.keys()
+    const appKey = keys.find((key) => key.startsWith('pixel-beads:'))
+    if (!appKey) return []
+    return (await (await caches.open(appKey)).keys()).map((request) => request.url)
+  })
+  expect(precached.some((url) => /convert\.worker.*\.js$/.test(url))).toBe(true)
+
+  // Generate a local PNG in the browser; no server resource is needed later.
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 8
+    canvas.height = 8
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ed7b35'
+    ctx.fillRect(0, 0, 4, 8)
+    ctx.fillStyle = '#fff0c8'
+    ctx.fillRect(4, 0, 4, 8)
+    return canvas.toDataURL('image/png').split(',')[1]
+  })
+
+  await context.setOffline(true)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '让灵感，一颗颗成真。' })).toBeVisible()
+  await expect(page.getByText('离线模式 · 继续创作', { exact: true })).toBeVisible()
+  await page.getByLabel('上传图片', { exact: true }).setInputFiles({
+    name: 'offline-sample.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(png, 'base64'),
+  })
+  await page.getByRole('button', { name: '生成拼豆图纸', exact: true }).click()
+  await expect(page.getByTestId('bead-count')).toHaveText(/^1,?024$/, { timeout: 20_000 })
+  await expect(page.getByRole('button', { name: '生成拼豆图纸', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: '保存作品', exact: true }).click()
+  await page.reload()
+  await expect(page.getByTestId('bead-count')).toHaveText(/^1,?024$/)
+  await page.getByRole('button', { name: '橡皮', exact: true }).click()
+  await page.getByTestId('bead-canvas').click({ position: { x: 3, y: 3 } })
+  await expect(page.getByTestId('bead-count')).toHaveText(/^1,?023$/)
+  expect(errors).toEqual([])
+})
+
+test('an incomplete deployment cannot install a partial offline cache', async ({ browser }) => {
+  const root = resolve('dist')
+  const server = createServer((request, response) => {
+    const pathname = new URL(request.url!, 'http://localhost').pathname
+    if (pathname === '/') {
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end('<!doctype html><title>Offline integrity test</title>')
+      return
+    }
+    const file = resolve(root, pathname.slice(1))
+    if (!file.startsWith(root + sep)) {
+      response.writeHead(403).end()
+      return
+    }
+    try {
+      const body = readFileSync(file)
+      response.writeHead(200, {
+        'Content-Type': file.endsWith('.js') ? 'text/javascript' : 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      })
+      response.end(file.endsWith('favicon.svg') ? '<svg>changed after build</svg>' : body)
+    } catch {
+      response.writeHead(404).end()
+    }
+  })
+  await new Promise<void>((resolveStarted) => server.listen(0, '127.0.0.1', resolveStarted))
+  const address = server.address() as { port: number }
+  const context = await browser.newContext()
+  try {
+    const page = await context.newPage()
+    await page.goto(`http://127.0.0.1:${address.port}/`)
+    const state = await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.register('/sw.js')
+      const worker = registration.installing!
+      if (worker.state === 'redundant') return worker.state
+      return new Promise<string>((done) =>
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'redundant' || worker.state === 'activated') done(worker.state)
+        }),
+      )
+    })
+    expect(state).toBe('redundant')
+    expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBeNull()
+    expect(
+      await page.evaluate(async () =>
+        (await caches.keys()).filter((key) => key.startsWith('pixel-beads:')),
+      ),
+    ).toEqual([])
+  } finally {
+    await context.close()
+    server.closeAllConnections()
+    await new Promise<void>((done, reject) =>
+      server.close((error) => (error ? reject(error) : done())),
+    )
+  }
+})
+
+test('a subdirectory deployment waits to update until old pages close and cleans only its cache', async ({
+  page,
+  context,
+}) => {
+  const root = resolve('dist')
+  let updateVersion = ''
+  const mime: Record<string, string> = {
+    '.html': 'text/html',
+    '.js': 'text/javascript',
+    '.css': 'text/css',
+    '.json': 'application/json',
+    '.webmanifest': 'application/manifest+json',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+  }
+  const server = createServer((request, response) => {
+    const pathname = new URL(request.url!, 'http://localhost').pathname
+    if (!pathname.startsWith('/bead-studio/')) {
+      response.writeHead(404).end()
+      return
+    }
+    const file = resolve(root, pathname.slice('/bead-studio/'.length) || 'index.html')
+    if (!file.startsWith(root + sep)) {
+      response.writeHead(403).end()
+      return
+    }
+    try {
+      let body = readFileSync(file)
+      if (updateVersion && file.endsWith(`${sep}sw.js`))
+        body = Buffer.from(
+          body
+            .toString()
+            .replace(/const VERSION = "[a-f0-9]+";/, `const VERSION = "${updateVersion}";`),
+        )
+      response.writeHead(200, {
+        'Content-Type': mime[extname(file)] || 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      })
+      response.end(body)
+    } catch {
+      response.writeHead(404).end()
+    }
+  })
+  await new Promise<void>((resolveStarted) => server.listen(0, '127.0.0.1', resolveStarted))
+  const address = server.address() as { port: number }
+  const url = `http://127.0.0.1:${address.port}/bead-studio/`
+  try {
+    await page.goto(url)
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, {
+      timeout: 20_000,
+    })
+    await page.evaluate(async () => {
+      localStorage.setItem('offline-update-proof', 'kept')
+      await caches.open('unrelated-site-cache')
+    })
+    updateVersion = 'test-next-version'
+    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())!.update())
+    await page.waitForFunction(
+      async () => (await navigator.serviceWorker.getRegistration())?.waiting?.state === 'installed',
+      undefined,
+      { timeout: 20_000 },
+    )
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async () => (await caches.keys()).filter((key) => key.startsWith('pixel-beads:')).length,
+        ),
+      )
+      .toBe(2)
+    // A second deployment replaces the waiting bundle without growing cache use.
+    updateVersion = 'test-newest-version'
+    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())!.update())
+    await expect
+      .poll(() =>
+        page.evaluate(async () =>
+          (await caches.keys()).some((key) => key.endsWith(':test-next-version')),
+        ),
+      )
+      .toBe(false)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async () => (await caches.keys()).filter((key) => key.startsWith('pixel-beads:')).length,
+        ),
+      )
+      .toBe(2)
+    await page.waitForFunction(
+      async () => (await navigator.serviceWorker.getRegistration())?.waiting?.state === 'installed',
+      undefined,
+      { timeout: 20_000 },
+    )
+    // Reloading an existing tab must not force an update midway through work.
+    await page.reload()
+    expect(
+      await page.evaluate(async () =>
+        Boolean((await navigator.serviceWorker.getRegistration())?.waiting),
+      ),
+    ).toBe(true)
+    expect(await page.evaluate(() => localStorage.getItem('offline-update-proof'))).toBe('kept')
+    await page.close()
+
+    const reopened = await context.newPage()
+    await reopened.goto(url)
+    await expect
+      .poll(() =>
+        reopened.evaluate(async () =>
+          (await caches.keys()).filter((key) => key.startsWith('pixel-beads:')),
+        ),
+      )
+      .toEqual([`pixel-beads:${encodeURIComponent(url)}:test-newest-version`])
+    expect(
+      await reopened.evaluate(async () => (await caches.keys()).includes('unrelated-site-cache')),
+    ).toBe(true)
+    expect(await reopened.evaluate(() => localStorage.getItem('offline-update-proof'))).toBe('kept')
+    await context.setOffline(true)
+    await reopened.reload()
+    await expect(reopened.getByRole('heading', { name: '让灵感，一颗颗成真。' })).toBeVisible()
+    await reopened.close()
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((done, reject) =>
+      server.close((error) => (error ? reject(error) : done())),
+    )
+  }
+})

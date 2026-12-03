@@ -1,0 +1,11 @@
+node_modules/
+dist/
+test-results/
+test-results-*/
+releases/
+playwright-report/
+.superpowers/
+.DS_Store
+*.local
+*.log
+*.tsbuildinfo

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+releases/
+test-results*/
+playwright-report/
+package-lock.json
+src/data/vendor/
+# Build-time placeholders are intentionally kept verbatim.
+public/sw.js
