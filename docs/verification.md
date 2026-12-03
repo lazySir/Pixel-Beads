@@ -13,7 +13,9 @@
 | 截图与布局           | `node scripts/capture.mjs`，见 [images](images/) | 页面错误 0；390px 手机横向溢出 false；5 张真实截图     |
 | 相对链接与第三方声明 | README、设计、研究、许可及构建产物               | 相对链接可解析；原始色卡哈希匹配；完整许可随静态包分发 |
 
-执行环境：Windows，Node.js v26.11.0，npm 11.20.0，Playwright Chromium。CI 配置使用 Node.js 22；本地结果不代替远端 CI 结果。源码依赖固定于 package-lock.json。
+本地执行环境：Windows，Node.js v26.11.0，npm 11.20.0，Playwright Chromium。源码依赖固定于 package-lock.json。
+
+远端验证：GitHub Actions 的 [Verify 运行 47025118226](https://github.com/lazySir/Pixel-Beads/actions/runs/47025118226) 已于 2026-12-03 成功完成，在 Ubuntu / Node.js 22 下再次通过安装、单元测试、构建、35 项浏览器测试和 4 项离线测试；对应应用源码提交为 `e516b38`。后续发布配置独立补充了 Pages 元数据读取权限。
 
 ## 本轮修复与独立复核
 
