@@ -346,6 +346,7 @@ test('selection editing and whole-library backup work offline without replacing 
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('bead-count')).toHaveText('2')
   await page.getByRole('button', { name: '保存作品', exact: true }).click()
+  await expect(page.locator('.toast')).toContainText('作品已收藏')
   const before = await page.evaluate(() => ({
     draft: localStorage.getItem('pixel-beads:draft:v1'),
     count: JSON.parse(localStorage.getItem('pixel-beads:library:v2')!).projects.length,
