@@ -210,8 +210,49 @@ test('a subdirectory deployment waits to update until old pages close and cleans
       )
       .toBe(2)
     // A second deployment replaces the waiting bundle without growing cache use.
+    const previousWaiting = await page.evaluateHandle(
+      async () => (await navigator.serviceWorker.getRegistration())!.waiting,
+    )
     updateVersion = 'test-newest-version'
-    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())!.update())
+    try {
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              async ({ previousWaiting, expectedCache }) => {
+                const registration = (await navigator.serviceWorker.getRegistration())!
+                await registration.update()
+                const newest = registration.waiting
+                if (!newest || newest === previousWaiting || newest.state !== 'installed')
+                  return false
+                const cacheName = await new Promise<unknown>((resolveName) => {
+                  const channel = new MessageChannel()
+                  const finish = (value: unknown) => {
+                    clearTimeout(timeout)
+                    channel.port1.close()
+                    channel.port2.close()
+                    resolveName(value)
+                  }
+                  const timeout = setTimeout(() => finish(null), 500)
+                  channel.port1.onmessage = (event) => finish(event.data)
+                  newest.postMessage({ type: 'PIXEL_BEADS_CACHE_NAME' }, [channel.port2])
+                })
+                return cacheName === expectedCache
+              },
+              {
+                previousWaiting,
+                expectedCache: `pixel-beads:${encodeURIComponent(url)}:test-newest-version`,
+              },
+            ),
+          {
+            timeout: 20_000,
+            message: 'the newest deployment must finish installing as a new worker',
+          },
+        )
+        .toBe(true)
+    } finally {
+      await previousWaiting.dispose()
+    }
     await expect
       .poll(() =>
         page.evaluate(async () =>
@@ -307,7 +348,7 @@ test('selection editing and whole-library backup work offline without replacing 
   await page.getByRole('button', { name: '保存作品', exact: true }).click()
   const before = await page.evaluate(() => ({
     draft: localStorage.getItem('pixel-beads:draft:v1'),
-    count: JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!).length,
+    count: JSON.parse(localStorage.getItem('pixel-beads:library:v2')!).projects.length,
   }))
   await page.getByRole('button', { name: '我的作品', exact: true }).click()
   await page.getByRole('button', { name: '作品库备份', exact: true }).click()
@@ -325,10 +366,56 @@ test('selection editing and whole-library backup work offline without replacing 
   await expect(page.getByRole('dialog')).toHaveCount(0)
   const after = await page.evaluate(() => ({
     draft: localStorage.getItem('pixel-beads:draft:v1'),
-    count: JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!).length,
+    count: JSON.parse(localStorage.getItem('pixel-beads:library:v2')!).projects.length,
   }))
   expect(after.draft).toBe(before.draft)
   expect(after.count).toBe(before.count * 2)
   await page.reload()
   await expect(page.getByTestId('bead-count')).toHaveText('2')
+})
+
+test('inventory planning, stock backups and recycle recovery work offline', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/')
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, {
+    timeout: 20_000,
+  })
+  await context.setOffline(true)
+  await page.reload()
+  await page.getByRole('button', { name: '库存与缺豆清单', exact: true }).click()
+  const planner = page.getByRole('dialog', { name: '库存与缺豆清单', exact: true })
+  await planner.getByLabel('库存 PB001 5毫米', { exact: true }).fill('25')
+  await planner.getByRole('button', { name: '保存库存 PB001', exact: true }).click()
+  await expect(planner.getByRole('status')).toContainText('PB001 库存已保存')
+  await planner.getByText('备份与迁移库存', { exact: true }).click()
+  const downloadPromise = page.waitForEvent('download')
+  await planner.getByRole('button', { name: '导出库存备份', exact: true }).click()
+  const stockFile = readFileSync((await (await downloadPromise).path())!)
+  await planner.getByLabel('库存 PB001 5毫米', { exact: true }).fill('0')
+  await planner.getByRole('button', { name: '保存库存 PB001', exact: true }).click()
+  await expect(planner.getByRole('status')).toContainText('已保存为 0')
+  await planner
+    .getByLabel('导入库存备份', { exact: true })
+    .setInputFiles({ name: 'stock.json', mimeType: 'application/json', buffer: stockFile })
+  await planner.getByLabel('库存导入冲突处理').selectOption('replace')
+  await planner.getByRole('button', { name: '确认导入库存', exact: true }).click()
+  await expect(planner.getByLabel('库存 PB001 5毫米', { exact: true })).toHaveValue('25')
+  await planner.getByRole('button', { name: '关闭对话框', exact: true }).click()
+  await page.getByRole('button', { name: '保存作品', exact: true }).click()
+  await expect(page.locator('.toast')).toContainText('作品已收藏')
+  await page.getByRole('button', { name: '我的作品', exact: true }).click()
+  await page.getByRole('button', { name: '删除森林小狐狸', exact: true }).click()
+  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  await page.getByRole('button', { name: '恢复森林小狐狸', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '回收站', exact: true })).toContainText(
+    '回收站是空的',
+  )
+  await page.reload()
+  await page.getByRole('button', { name: '库存与缺豆清单', exact: true }).click()
+  await expect(page.getByLabel('库存 PB001 5毫米', { exact: true })).toHaveValue('25')
+  await page.getByRole('button', { name: '关闭对话框', exact: true }).click()
+  await page.getByRole('button', { name: '我的作品', exact: true }).click()
+  await expect(page.locator('.library-grid')).toContainText('森林小狐狸')
 })

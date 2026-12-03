@@ -6,6 +6,7 @@ import {
   importBackupProjects,
   listProjects,
   readLibraryBackupSources,
+  readLegacyLibrarySource,
   serializeProject,
 } from '../lib/storage'
 import { downloadFile } from '../lib/export'
@@ -25,6 +26,13 @@ export function LibraryBackup({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [legacy, setLegacy] = useState(() => {
+    try {
+      return readLegacyLibrarySource()
+    } catch {
+      return null
+    }
+  })
   const [savedCount] = useState(() => {
     try {
       return readLibraryBackupSources().projects.length
@@ -33,6 +41,24 @@ export function LibraryBackup({
     }
   })
   const request = useRef(0)
+  const importing = useRef(false)
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (
+        event.key !== null &&
+        event.key !== 'pixel-beads:projects:v1' &&
+        event.key !== 'pixel-beads:library:v2'
+      )
+        return
+      try {
+        setLegacy(readLegacyLibrarySource())
+      } catch {
+        setLegacy(null)
+      }
+    }
+    addEventListener('storage', changed)
+    return () => removeEventListener('storage', changed)
+  }, [])
   useEffect(
     () => () => {
       request.current++
@@ -41,6 +67,7 @@ export function LibraryBackup({
   )
 
   const close = () => {
+    if (importing.current) return
     request.current++
     onClose()
   }
@@ -67,6 +94,7 @@ export function LibraryBackup({
   }
 
   const readFile = async (file: File) => {
+    if (importing.current) return
     const ownRequest = ++request.current
     setPreview(undefined)
     setLoading(true)
@@ -85,17 +113,51 @@ export function LibraryBackup({
     }
   }
 
-  const importAll = () => {
-    if (!preview || loading) return
+  const exportLegacy = (rawOnly: boolean) => {
+    setError('')
+    setMessage('')
+    try {
+      const source = readLegacyLibrarySource()
+      setLegacy(source)
+      if (!source.hasLegacy || source.raw === null)
+        throw new Error('旧版数据已不存在，请重新读取。')
+      if (rawOnly) {
+        downloadFile(source.raw, 'Pixel-Beads-旧版原始数据.txt', 'text/plain;charset=utf-8')
+      } else {
+        if (!source.projects) throw new Error(source.error ?? '旧版作品无法读取。')
+        downloadFile(
+          serializeBackup(source.projects),
+          'Pixel-Beads-旧版作品备份.json',
+          'application/json',
+        )
+      }
+      setMessage('已准备旧版数据下载，现有作品库未改变。需要合并时，可通过备份导入添加独立副本。')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '旧版数据导出失败，请重试。')
+    }
+  }
+
+  const importAll = async () => {
+    if (!preview || loading || importing.current) return
+    importing.current = true
+    setLoading(true)
     setError('')
     try {
-      importBackupProjects(preview.projects)
+      await importBackupProjects(preview.projects)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '导入失败，本页预览仍保留，可重试。')
       return
+    } finally {
+      importing.current = false
+      setLoading(false)
     }
     setPreview(undefined)
     request.current++
+    try {
+      setLegacy(readLegacyLibrarySource())
+    } catch {
+      setLegacy(null)
+    }
     try {
       onImported(listProjects())
     } catch {
@@ -113,11 +175,11 @@ export function LibraryBackup({
               ? '还没有收藏作品，当前图纸仍可备份。'
               : savedCount === null
                 ? '导出时将读取本地作品库。'
-                : `当前有 ${savedCount} 件收藏作品。`}
-            收藏、浏览器存稿和当前画面的不同版本会一起保留。
+                : `收藏与回收站共 ${savedCount} 件作品。`}
+            收藏、回收作品、浏览器存稿和当前画面的不同版本会一起保留。
           </p>
           <p className="library-backup-note">
-            包含图纸、色卡、豆子直径和已拼进度；不含原图、会话撤销历史和偏好设置。
+            包含图纸、色卡、豆子直径和已拼进度；不含原图、会话撤销历史和偏好设置。回收作品会标注「回收作品」，导入时作为普通收藏副本。
           </p>
           <button className="button secondary" onClick={exportAll}>
             <Download size={16} />
@@ -134,6 +196,7 @@ export function LibraryBackup({
             </span>
             <input
               type="file"
+              disabled={loading}
               accept=".json,application/json"
               aria-label="导入作品库备份"
               onChange={(event) => {
@@ -146,7 +209,9 @@ export function LibraryBackup({
           <p className="library-backup-note">
             每个文件最多 100 件作品、20 MB。单件项目 JSON 请使用「导入项目」。
           </p>
-          {loading && <p role="status">正在读取备份…</p>}
+          {loading && (
+            <p role="status">{importing.current ? '正在导入，请稍候…' : '正在读取备份…'}</p>
+          )}
           {preview && (
             <div className="library-backup-preview">
               <p>
@@ -171,6 +236,35 @@ export function LibraryBackup({
             作为新副本导入
           </button>
         </section>
+        {legacy?.hasLegacy && (
+          <details className="library-backup-legacy">
+            <summary>旧版作品{legacy.count !== null ? `（${legacy.count} 件）` : ''}</summary>
+            <p>
+              升级前的数据仍单独保留，占用本地空间，不会自动清理或合并。旧版页面后续保存的内容也可能在这里；请关闭旧版页面后重新打开应用。
+            </p>
+            <p>
+              需要找回时，先导出旧版备份，再通过上方入口作为新副本导入。常规备份与回收站只包含当前作品库。
+            </p>
+            {legacy.error ? (
+              <>
+                <p role="alert">{legacy.error}</p>
+                <button className="button secondary" onClick={() => exportLegacy(true)}>
+                  <Download size={16} />
+                  下载旧版原始数据
+                </button>
+              </>
+            ) : (
+              <button
+                className="button secondary"
+                disabled={legacy.count === 0}
+                onClick={() => exportLegacy(false)}
+              >
+                <Download size={16} />
+                导出旧版作品备份
+              </button>
+            )}
+          </details>
+        )}
         {error && (
           <p className="library-backup-error" role="alert">
             {error}

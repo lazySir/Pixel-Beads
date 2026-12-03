@@ -64,6 +64,9 @@ import {
   saveProject,
   serializeProject,
   DraftConflictError,
+  LibraryConflictError,
+  CorruptDraftError,
+  replaceCorruptDraft,
 } from './lib/storage'
 import {
   downloadFile,
@@ -90,6 +93,8 @@ import { CraftNavigator } from './components/CraftNavigator'
 import { SelectionTools } from './components/SelectionTools'
 import { useSelectionEditor } from './hooks/useSelectionEditor'
 import { LibraryBackup } from './components/LibraryBackup'
+import { MaterialsPlanner } from './components/MaterialsPlanner'
+import { RecycleBin } from './components/RecycleBin'
 
 const defaults: ConvertOptions = {
   width: 32,
@@ -124,10 +129,13 @@ type Dialog =
   | 'clean'
   | 'available'
   | 'backup'
+  | 'materials'
+  | 'recycle'
   | null
 
 export default function App() {
   const startupError = useRef('')
+  const startupCorrupt = useRef<string | null>(null)
   const draftBase = useRef<Project | null>(null)
   const galleryBase = useRef(new Map<string, Project>())
   const history = useHistory<Project>(() => {
@@ -138,6 +146,7 @@ export default function App() {
       if (draft) return draft
     } catch (e) {
       startupError.current = String(e)
+      if (e instanceof CorruptDraftError) startupCorrupt.current = e.raw
     }
     return createProject(TEMPLATES[0].pattern, TEMPLATES[0].name, PALETTES[0].id)
   })
@@ -166,6 +175,9 @@ export default function App() {
   )
   const [availability, setAvailability] = useState(readAvailability)
   const [saveConflict, setSaveConflict] = useState(false)
+  const [libraryConflict, setLibraryConflict] = useState(false)
+  const [corruptDraft, setCorruptDraft] = useState<string | null>(startupCorrupt.current)
+  const [confirmDraftReplace, setConfirmDraftReplace] = useState(false)
   const [navigationTarget, setNavigationTarget] = useState<{
     index: number
     token: number
@@ -201,6 +213,7 @@ export default function App() {
   const conversionCancel = useRef<(() => void) | null>(null)
   const imageRequest = useRef(0)
   const currentProject = useRef(project)
+  const projectSwitch = useRef(0)
   currentProject.current = project
   const notice = useCallback((message: string) => setToast(message), [])
   const counts = useMemo(() => countColors(project), [project])
@@ -213,17 +226,31 @@ export default function App() {
     conversionCancel.current = null
   }, [])
   const persistDraft = useCallback((next: Project) => {
-    saveDraft(next, draftBase.current)
+    try {
+      saveDraft(next, draftBase.current)
+    } catch (cause) {
+      if (cause instanceof CorruptDraftError) setCorruptDraft(cause.raw)
+      throw cause
+    }
     draftBase.current = next
     setSaveConflict(false)
   }, [])
-  const persistProject = useCallback((next: Project) => {
-    saveProject(next, galleryBase.current.get(next.id) ?? null)
+  const persistProject = useCallback(async (next: Project) => {
+    try {
+      await saveProject(next, galleryBase.current.get(next.id) ?? null)
+      setLibraryConflict(false)
+    } catch (cause) {
+      if (cause instanceof LibraryConflictError) setLibraryConflict(true)
+      throw cause
+    }
     galleryBase.current.set(next.id, next)
   }, [])
 
   useEffect(() => {
     cancelConversion()
+    // Conversion may already have finished and be waiting for the library write lock.
+    // Any changed input must invalidate that pending project switch as well.
+    projectSwitch.current++
   }, [project, source, options, paletteId, availability, cancelConversion])
 
   useEffect(() => {
@@ -283,6 +310,7 @@ export default function App() {
       if (event.key !== 'pixel-beads:draft:v1') return
       try {
         const next = loadDraft()
+        setCorruptDraft(null)
         if (
           (next ? serializeProject(next) : null) !==
           (draftBase.current ? serializeProject(draftBase.current) : null)
@@ -290,8 +318,8 @@ export default function App() {
           setSaveConflict(true)
           setSaved('另一标签页有新存稿')
         }
-      } catch {
-        /* The next save will report unavailable storage. */
+      } catch (cause) {
+        if (cause instanceof CorruptDraftError) setCorruptDraft(cause.raw)
       }
     }
     addEventListener('storage', changed)
@@ -364,11 +392,12 @@ export default function App() {
   useEffect(() => {
     setOptions((value) => ({ ...value, width: project.width, height: project.height }))
   }, [project.width, project.height])
-  const save = useCallback(() => {
+  const save = useCallback(async () => {
     try {
       if (saveConflict) throw new DraftConflictError()
-      persistDraft(currentProject.current)
-      persistProject(currentProject.current)
+      const current = currentProject.current
+      persistDraft(current)
+      await persistProject(current)
       setSaved('已自动保存')
       notice('作品已收藏到「我的作品」，随时回来继续。')
     } catch (e) {
@@ -376,7 +405,8 @@ export default function App() {
       notice(e instanceof Error ? e.message : '保存失败，请导出项目备份。')
     }
   }, [notice, persistDraft, persistProject, saveConflict])
-  const beginProject = (next: Project) => {
+  const beginProject = async (next: Project, savedBaseline?: Project) => {
+    const switchRequest = ++projectSwitch.current
     cancelConversion()
     imageRequest.current++
     if (saveConflict) {
@@ -384,14 +414,30 @@ export default function App() {
       return false
     }
     if (next.id === currentProject.current.id) next = currentProject.current
+    const previous = currentProject.current
     try {
-      persistDraft(currentProject.current)
-      persistProject(currentProject.current)
+      persistDraft(previous)
+      await persistProject(previous)
     } catch (e) {
       if (e instanceof DraftConflictError) setSaveConflict(true)
       notice(e instanceof Error ? e.message : '旧作品保存失败，请先导出备份。')
       return false
     }
+    if (switchRequest !== projectSwitch.current) return false
+    if (currentProject.current !== previous) {
+      notice('等待保存时图纸有新修改，请再次选择要打开的作品。')
+      return false
+    }
+    // Commit the switch synchronously so two queued opens cannot replace one another.
+    try {
+      persistDraft(next)
+    } catch (cause) {
+      if (cause instanceof DraftConflictError) setSaveConflict(true)
+      notice(cause instanceof Error ? cause.message : '切换前保存失败，请导出当前作品。')
+      return false
+    }
+    currentProject.current = next
+    if (savedBaseline && next.id !== previous.id) galleryBase.current.set(next.id, savedBaseline)
     history.reset(next)
     setCrafting(false)
     setFocusColor(null)
@@ -405,8 +451,8 @@ export default function App() {
     setPaletteId(PALETTES.some((p) => p.id === next.paletteId) ? next.paletteId : PALETTES[0].id)
     return true
   }
-  const useTemplate = (template: Template) => {
-    if (beginProject(createProject(template.pattern, template.name, PALETTES[0].id)))
+  const useTemplate = async (template: Template) => {
+    if (await beginProject(createProject(template.pattern, template.name, PALETTES[0].id)))
       notice(`已打开「${template.name}」，现在就添上你的创意吧。`)
   }
   const showPage = (next: Page) => {
@@ -449,6 +495,7 @@ export default function App() {
     }))
   const onFile = async (file: File) => {
     cancelConversion()
+    projectSwitch.current++
     const request = ++imageRequest.current
     try {
       const image = await loadImageFile(file)
@@ -476,6 +523,7 @@ export default function App() {
       return
     }
     cancelConversion()
+    projectSwitch.current++
     const original = currentProject.current
     let active = true
     let timeout: number | undefined
@@ -499,7 +547,7 @@ export default function App() {
         finish()
         notice('转换耗时过长，请降低图纸尺寸后重试。')
       }, 30000)
-      nextWorker.onmessage = (event) => {
+      nextWorker.onmessage = async (event) => {
         if (!active || currentProject.current !== original) return
         finish()
         if (event.data.error) {
@@ -512,7 +560,8 @@ export default function App() {
             source.name.replace(/\.[^.]+$/, '').slice(0, 100),
             palette.id,
           )
-          if (beginProject(next)) notice(`图纸生成完成，使用 ${countColors(next).length} 种颜色。`)
+          if (await beginProject(next))
+            notice(`图纸生成完成，使用 ${countColors(next).length} 种颜色。`)
         } catch (e) {
           notice(e instanceof Error ? e.message : '无法创建图纸，请重试。')
         }
@@ -529,10 +578,13 @@ export default function App() {
     }
   }
   const importProject = async (file: File) => {
+    const request = ++imageRequest.current
+    projectSwitch.current++
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error('项目文件过大，最大支持 2 MB。')
       const next = parseProject(await file.text())
-      if (beginProject(copyProject(next))) notice('项目导入成功，颜色和拼制进度已恢复。')
+      if (request !== imageRequest.current) return
+      if (await beginProject(copyProject(next))) notice('项目导入成功，颜色和拼制进度已恢复。')
     } catch (e) {
       notice(e instanceof Error ? e.message : '无法读取这个项目文件。')
     }
@@ -702,6 +754,96 @@ export default function App() {
         </div>
       </header>
       <main id="main">
+        {libraryConflict && (
+          <div className="save-conflict" role="alert">
+            <div>
+              <strong>另一页面更改了作品库</strong>
+              <p>当前画面仍保留。另存一份新作品后继续编辑，已有收藏和回收作品会保留。</p>
+            </div>
+            <button
+              className="button secondary"
+              onClick={async () => {
+                const source = currentProject.current
+                const copy = copyProject(
+                  source,
+                  safeDisplayName(source.name, '未命名作品', 114) + ' · 副本',
+                )
+                try {
+                  await saveProject(copy, null)
+                  galleryBase.current.set(copy.id, copy)
+                  if (currentProject.current !== source) {
+                    notice('操作期间画面有新修改，操作前的副本已收藏；请核对当前画面后再保存。')
+                    return
+                  }
+                  persistDraft(copy)
+                  currentProject.current = copy
+                  history.reset(copy)
+                  setLibraryConflict(false)
+                  notice('本页已另存为新作品，原收藏与回收记录仍保留。')
+                } catch (cause) {
+                  if (cause instanceof DraftConflictError) setSaveConflict(true)
+                  notice(cause instanceof Error ? cause.message : '另存失败，请导出当前画面。')
+                }
+              }}
+            >
+              将本页另存为新作品
+            </button>
+            <button className="text-button" onClick={() => void doExport('json')}>
+              导出当前作品
+            </button>
+          </div>
+        )}
+        {corruptDraft !== null && (
+          <div className="save-conflict" role="alert">
+            <div>
+              <strong>上次存稿无法读取，原始内容已保护</strong>
+              <p>
+                自动保存已暂停。可以先下载原文留存，或导出当前画面；确认后才用当前画面替换损坏存稿。
+              </p>
+            </div>
+            <button
+              className="button secondary"
+              onClick={() =>
+                downloadFile(corruptDraft, 'Pixel-Beads-原始存稿.txt', 'text/plain;charset=utf-8')
+              }
+            >
+              下载原始存稿
+            </button>
+            <button className="text-button" onClick={() => void doExport('json')}>
+              导出当前画面
+            </button>
+            {!confirmDraftReplace ? (
+              <button className="text-button" onClick={() => setConfirmDraftReplace(true)}>
+                替换损坏存稿…
+              </button>
+            ) : (
+              <>
+                <span>原始存稿将被当前画面替换。请先保留所需备份。</span>
+                <button
+                  className="button secondary"
+                  onClick={() => {
+                    try {
+                      replaceCorruptDraft(currentProject.current, corruptDraft)
+                      draftBase.current = currentProject.current
+                      setCorruptDraft(null)
+                      setConfirmDraftReplace(false)
+                      setSaveConflict(false)
+                      setSaved('已自动保存')
+                      notice('已用当前画面替换损坏存稿，自动保存恢复。')
+                    } catch (cause) {
+                      notice(cause instanceof Error ? cause.message : '替换失败，原文已保留。')
+                    }
+                  }}
+                >
+                  确认用当前画面替换
+                </button>
+                <button className="text-button" onClick={() => setConfirmDraftReplace(false)}>
+                  取消替换
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {saveConflict && (
           <div className="save-conflict" role="alert">
             <div>
@@ -710,7 +852,8 @@ export default function App() {
             </div>
             <button
               className="button secondary"
-              onClick={() => {
+              onClick={async () => {
+                const source = currentProject.current
                 try {
                   const latest = loadDraft()
                   if (latest) {
@@ -722,17 +865,24 @@ export default function App() {
                             safeDisplayName(latest.name, '未命名作品', 108) + ' · 另一页存稿',
                           )
                         : latest
-                    saveProject(backup, savedVersion?.id === backup.id ? savedVersion : null)
+                    await saveProject(backup, savedVersion?.id === backup.id ? savedVersion : null)
                     galleryBase.current.set(backup.id, backup)
                   }
                   const copy = copyProject(
-                    currentProject.current,
-                    safeDisplayName(currentProject.current.name, '未命名作品', 114) + ' · 副本',
+                    source,
+                    safeDisplayName(source.name, '未命名作品', 114) + ' · 副本',
                   )
-                  saveProject(copy)
+                  await saveProject(copy)
                   galleryBase.current.set(copy.id, copy)
+                  if (currentProject.current !== source) {
+                    notice(
+                      '操作期间画面有新修改，操作前的副本已收藏；当前修改仍保留，请重新另存或导出。',
+                    )
+                    return
+                  }
                   saveDraft(copy, latest)
                   draftBase.current = copy
+                  currentProject.current = copy
                   setSaveConflict(false)
                   history.reset(copy)
                   notice('两份作品都已保留，可在「我的作品」查看。')
@@ -1144,6 +1294,7 @@ export default function App() {
                 </div>
               </section>
               <PalettePanel
+                onMaterials={() => setDialog('materials')}
                 navigator={
                   <CraftNavigator
                     project={project}
@@ -1297,6 +1448,10 @@ export default function App() {
                 </p>
               </div>
               <div className="library-header-actions">
+                <button className="button secondary" onClick={() => setDialog('recycle')}>
+                  <Trash2 size={17} />
+                  回收站
+                </button>
                 <button className="button secondary" onClick={() => setDialog('backup')}>
                   <Download size={17} />
                   作品库备份
@@ -1314,8 +1469,7 @@ export default function App() {
                     <button
                       className="template-art"
                       onClick={() => {
-                        galleryBase.current.set(p.id, p)
-                        beginProject(p)
+                        void beginProject(p, p)
                       }}
                     >
                       <PatternPreview pattern={p} label={p.name} />
@@ -1332,8 +1486,7 @@ export default function App() {
                       <div className="library-actions">
                         <button
                           onClick={() => {
-                            galleryBase.current.set(p.id, p)
-                            beginProject(p)
+                            void beginProject(p, p)
                           }}
                         >
                           <Pencil size={14} />
@@ -1341,9 +1494,9 @@ export default function App() {
                         </button>
                         <button
                           aria-label={`复制${p.name}`}
-                          onClick={() => {
+                          onClick={async () => {
                             try {
-                              saveProject(copyProject(p, `${p.name.slice(0, 110)} 副本`))
+                              await saveProject(copyProject(p, `${p.name.slice(0, 110)} 副本`))
                               setLibrary(listProjects())
                               notice('副本已创建。')
                             } catch (e) {
@@ -1356,12 +1509,12 @@ export default function App() {
                         </button>
                         <button
                           aria-label={`删除${p.name}`}
-                          onClick={() => {
+                          onClick={async () => {
                             try {
-                              deleteProject(p.id)
+                              await deleteProject(p.id, p)
                               galleryBase.current.delete(p.id)
                               setLibrary(listProjects())
-                              notice('已从作品集移除；当前画布存稿仍保留。')
+                              notice('已移入回收站，可随时恢复；当前画布存稿仍保留。')
                             } catch (e) {
                               notice(String(e))
                             }
@@ -1434,13 +1587,24 @@ export default function App() {
           }}
         />
       )}
+      {dialog === 'materials' && (
+        <MaterialsPlanner project={project} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'recycle' && (
+        <RecycleBin
+          onClose={() => setDialog(null)}
+          onChanged={(projects) => {
+            setLibrary(projects)
+          }}
+        />
+      )}
       {dialog === 'text' && (
         <TextCreator
           palette={palette.colors}
           onClose={() => setDialog(null)}
-          onCreate={(pattern, name) => {
+          onCreate={async (pattern, name) => {
             try {
-              if (beginProject(createProject(pattern, name, palette.id)))
+              if (await beginProject(createProject(pattern, name, palette.id)))
                 notice('文字图纸已创建，可以继续逐格修整。')
             } catch (e) {
               notice(e instanceof Error ? e.message : '无法创建文字图纸，请重试。')
@@ -1906,10 +2070,29 @@ function Guide({ onStart }: { onStart: () => void }) {
             </p>
           </details>
           <details>
+            <summary>还缺多少豆？怎样迁移库存？</summary>
+            <p>
+              在「配色与用量」打开「库存与缺豆清单」，填写盒内可用豆数。留空表示未盘点，0
+              表示确认没有。
+              可按整幅图纸或未完成部分计算，并设置份数和损耗；多份“未完成部分”表示重复当前待拼区域。
+              库存不含底板上的豆，导出和进度打卡都不扣库存。不同豆径分别保存，自定义颜色只属于当前作品；新副本不会自动关联其旧库存。
+              库存需要在此窗口单独导出备份，导入时选择保留本地数量或使用备份数量，数量不相加。
+            </p>
+          </details>
+          <details>
+            <summary>误删作品能找回来吗？</summary>
+            <p>
+              在「我的作品 → 回收站」恢复或单独导出。回收站最多 20
+              件，不自动过期；满后须先恢复或明确永久删除，才能继续移除作品。
+              全部作品备份会包含回收作品，导入后作为普通新副本。清除网站数据也会清除回收站，请先下载备份。
+            </p>
+          </details>
+          <details>
             <summary>怎样一次备份所有作品？</summary>
             <p>
-              在「我的作品」打开「作品库备份」，导出全部收藏、浏览器存稿和当前画面的不同版本。
-              换设备后在同一入口选择文件，核对清单后作为新副本导入。备份包含图纸、色卡、豆径和进度；原图、撤销历史和偏好设置不在其中。
+              在「我的作品」打开「作品库备份」，导出全部收藏、回收作品、浏览器存稿和当前画面的不同版本。
+              换设备后在同一入口选择文件，核对清单后作为新副本导入。备份包含图纸、色卡、豆径和进度；原图、撤销历史、偏好和库存不在其中。
+              升级后旧版数据会保留，旧页面的新改动可在这里展开「旧版作品」单独导出恢复，不会自动合入新版作品库。
             </p>
           </details>
           <details>

@@ -21,7 +21,7 @@ test('a full gallery preserves the active work and reports the failed project sw
   await page.evaluate(() => {
     const setItem = Storage.prototype.setItem
     Storage.prototype.setItem = function (key: string, value: string) {
-      if (key === 'pixel-beads:projects:v1')
+      if (key === 'pixel-beads:library:v2')
         throw new DOMException('Quota exceeded', 'QuotaExceededError')
       setItem.call(this, key, value)
     }

@@ -164,8 +164,8 @@ test('a stale tab cannot overwrite newer work on pagehide, and can save its own 
   await expect(stale.getByRole('alert')).toContainText('另一标签页')
   await stale.getByRole('button', { name: '本页另存为副本', exact: true }).click()
   await expect(stale.getByLabel('作品名称', { exact: true })).toHaveValue(/副本/)
-  const gallery = await stale.evaluate(() =>
-    JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!),
+  const gallery = await stale.evaluate(
+    () => JSON.parse(localStorage.getItem('pixel-beads:library:v2')!).projects,
   )
   expect(gallery.some((p: { name: string }) => p.name === '另一页的新稿')).toBe(true)
   expect(gallery.some((p: { name: string }) => p.name.includes('副本'))).toBe(true)
@@ -195,7 +195,7 @@ test('conflict recovery preserves an undone draft alongside a newer gallery bran
   await expect(stale.getByRole('alert')).toHaveCount(0)
   await expect(stale.getByLabel('作品名称', { exact: true })).toHaveValue(/副本/)
   const names = await stale.evaluate(() =>
-    JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!).map(
+    JSON.parse(localStorage.getItem('pixel-beads:library:v2')!).projects.map(
       (p: { name: string }) => p.name,
     ),
   )
@@ -214,7 +214,7 @@ test('a changed gallery exposes conflict recovery even when the draft is unchang
   await other.getByRole('button', { name: '我的作品', exact: true }).click()
   await other.getByRole('button', { name: '删除森林小狐狸', exact: true }).click()
   await page.getByRole('button', { name: '保存作品', exact: true }).click()
-  await expect(page.getByRole('button', { name: '本页另存为副本', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '本页另存为副本', exact: true }).click()
+  await expect(page.getByRole('button', { name: '将本页另存为新作品', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '将本页另存为新作品', exact: true }).click()
   await expect(page.getByRole('alert')).toHaveCount(0)
 })

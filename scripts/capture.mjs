@@ -47,6 +47,38 @@ await expect(page.getByRole('list', { name: '待导入作品' })).toBeVisible()
 await page.screenshot({ path: 'docs/images/library-backup.png', fullPage: true })
 await page.getByRole('button', { name: '关闭对话框' }).click()
 await page.getByRole('button', { name: '创作工作台', exact: true }).click()
+await page.getByRole('button', { name: '库存与缺豆清单', exact: true }).click()
+const planner = page.getByRole('dialog', { name: '库存与缺豆清单', exact: true })
+for (const [code, count] of [
+  ['PB001', '150'],
+  ['PB002', '30'],
+  ['PB007', '100'],
+]) {
+  const field = planner.getByLabel(`库存 ${code} 5毫米`, { exact: true })
+  if (await field.count()) {
+    await field.fill(count)
+    await planner.getByRole('button', { name: `保存库存 ${code}`, exact: true }).click()
+    await expect(
+      planner.getByRole('button', { name: `保存库存 ${code}`, exact: true }),
+    ).toBeDisabled()
+  }
+}
+await planner.locator('.modal-content').evaluate((element) => {
+  element.scrollTop = 0
+})
+await page.screenshot({ path: 'docs/images/materials.png', fullPage: true })
+await planner.getByRole('button', { name: '关闭对话框', exact: true }).click()
+await page.getByRole('button', { name: '我的作品', exact: true }).click()
+await page.getByRole('button', { name: '复制森林小狐狸', exact: true }).click()
+await expect(page.getByRole('button', { name: '删除森林小狐狸 副本', exact: true })).toBeVisible()
+await page.getByRole('button', { name: '删除森林小狐狸 副本', exact: true }).click()
+await page.getByRole('button', { name: '回收站', exact: true }).click()
+await expect(page.getByRole('dialog', { name: '回收站', exact: true })).toContainText(
+  '森林小狐狸 副本',
+)
+await page.screenshot({ path: 'docs/images/recycle-bin.png', fullPage: true })
+await page.getByRole('button', { name: '关闭对话框', exact: true }).click()
+await page.getByRole('button', { name: '创作工作台', exact: true }).click()
 await page.getByRole('button', { name: /可用豆色/ }).click()
 await page.screenshot({ path: 'docs/images/available-colors.png', fullPage: true })
 await page.getByRole('button', { name: '关闭对话框' }).click()

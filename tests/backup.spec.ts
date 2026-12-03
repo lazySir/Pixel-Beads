@@ -37,7 +37,7 @@ async function mountBackup(
       const { default: React } = await import('/node_modules/.vite/deps/react.js')
       const { default: ReactDOM } = await import('/node_modules/.vite/deps/react-dom_client.js')
       const { LibraryBackup } = await import('/src/components/LibraryBackup.tsx')
-      localStorage.setItem('pixel-beads:projects:v1', JSON.stringify([saved]))
+      localStorage.setItem('pixel-beads:library:v2', JSON.stringify([saved]))
       localStorage.setItem(
         'pixel-beads:draft:v1',
         JSON.stringify({ format: 'pixel-beads', version: 1, project: draft }),
@@ -91,7 +91,7 @@ test('exports saved, shared draft and current versions without altering the loca
   await mountBackup(page)
   const before = await page.evaluate(() => ({
     draft: localStorage.getItem('pixel-beads:draft:v1'),
-    library: localStorage.getItem('pixel-beads:projects:v1'),
+    library: localStorage.getItem('pixel-beads:library:v2'),
   }))
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: '导出全部作品', exact: true }).click()
@@ -106,7 +106,7 @@ test('exports saved, shared draft and current versions without altering the loca
   expect(
     await page.evaluate(() => ({
       draft: localStorage.getItem('pixel-beads:draft:v1'),
-      library: localStorage.getItem('pixel-beads:projects:v1'),
+      library: localStorage.getItem('pixel-beads:library:v2'),
     })),
   ).toEqual(before)
   await expect(page.getByRole('dialog')).toContainText('不含原图、会话撤销历史和偏好设置')
@@ -122,13 +122,13 @@ for (const [label, damaged] of [
 ] as const) {
   test(`refuses incomplete library exports caused by ${label}`, async ({ page }) => {
     await mountBackup(page)
-    await page.evaluate((raw) => localStorage.setItem('pixel-beads:projects:v1', raw), damaged)
+    await page.evaluate((raw) => localStorage.setItem('pixel-beads:library:v2', raw), damaged)
     const downloads: string[] = []
     page.on('download', (download) => downloads.push(download.suggestedFilename()))
     await page.getByRole('button', { name: '导出全部作品', exact: true }).click()
     await expect(page.getByRole('alert')).toContainText('现有作品库包含损坏或重复的记录')
     expect(downloads).toEqual([])
-    expect(await page.evaluate(() => localStorage.getItem('pixel-beads:projects:v1'))).toBe(damaged)
+    expect(await page.evaluate(() => localStorage.getItem('pixel-beads:library:v2'))).toBe(damaged)
   })
 }
 
@@ -157,7 +157,7 @@ test('previews a backup and appends copies beside the latest gallery without rep
   await expect(page.getByRole('list', { name: '待导入作品' })).toContainText('已完成 1')
   const draftBefore = await page.evaluate(() => localStorage.getItem('pixel-beads:draft:v1'))
   await page.evaluate(
-    (latest) => localStorage.setItem('pixel-beads:projects:v1', JSON.stringify(latest)),
+    (latest) => localStorage.setItem('pixel-beads:library:v2', JSON.stringify(latest)),
     [project('same-id', '确认前的新收藏'), project('source-one', '同编号原作品')],
   )
   await page.getByRole('button', { name: '作为新副本导入', exact: true }).click()
@@ -178,7 +178,7 @@ test('keeps import preview and the original gallery when quota is exhausted, the
 }) => {
   await mountBackup(page)
   await page.getByLabel('导入作品库备份', { exact: true }).setInputFiles(file(backup()))
-  const before = await page.evaluate(() => localStorage.getItem('pixel-beads:projects:v1'))
+  const before = await page.evaluate(() => localStorage.getItem('pixel-beads:library:v2'))
   await page.evaluate(() => {
     const set = Storage.prototype.setItem
     Object.assign(window, {
@@ -187,14 +187,14 @@ test('keeps import preview and the original gallery when quota is exhausted, the
       },
     })
     Storage.prototype.setItem = function (key, value) {
-      if (key === 'pixel-beads:projects:v1') throw new DOMException('full', 'QuotaExceededError')
+      if (key === 'pixel-beads:library:v2') throw new DOMException('full', 'QuotaExceededError')
       set.call(this, key, value)
     }
   })
   await page.getByRole('button', { name: '作为新副本导入', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('本地保存失败')
   await expect(page.getByRole('list', { name: '待导入作品' })).toContainText('迁移图纸')
-  expect(await page.evaluate(() => localStorage.getItem('pixel-beads:projects:v1'))).toBe(before)
+  expect(await page.evaluate(() => localStorage.getItem('pixel-beads:library:v2'))).toBe(before)
   await page.evaluate(() =>
     (window as unknown as { restoreBackupStorage: () => void }).restoreBackupStorage(),
   )
@@ -213,15 +213,15 @@ test('does not offer an import retry after copies were saved but the refreshed l
     let saved = false
     Storage.prototype.setItem = function (key, value) {
       set.call(this, key, value)
-      if (key === 'pixel-beads:projects:v1') saved = true
+      if (key === 'pixel-beads:library:v2') saved = true
     }
     Storage.prototype.getItem = function (key) {
-      if (saved && key === 'pixel-beads:projects:v1')
+      if (saved && key === 'pixel-beads:library:v2')
         throw new DOMException('unavailable', 'SecurityError')
       return get.call(this, key)
     }
     Object.assign(window, {
-      readOriginalLibrary: () => get.call(localStorage, 'pixel-beads:projects:v1'),
+      readOriginalLibrary: () => get.call(localStorage, 'pixel-beads:library:v2'),
     })
   })
   await page.getByRole('button', { name: '作为新副本导入', exact: true }).click()
@@ -231,7 +231,10 @@ test('does not offer an import retry after copies were saved but the refreshed l
   const raw = await page.evaluate(() =>
     (window as unknown as { readOriginalLibrary: () => string }).readOriginalLibrary(),
   )
-  expect(JSON.parse(raw).map((item: { name: string }) => item.name)).toEqual(['迁移图纸', '已收藏'])
+  expect(JSON.parse(raw).projects.map((item: { name: string }) => item.name)).toEqual([
+    '迁移图纸',
+    '已收藏',
+  ])
 })
 
 test('ignores a slower previously selected file and fits the import preview on a phone', async ({
@@ -282,9 +285,9 @@ test('rejects an empty backup and refuses to erase damaged existing library reco
   await expect(page.getByRole('alert')).toContainText('没有可备份或导入的作品')
   await expect(page.getByRole('button', { name: '作为新副本导入', exact: true })).toBeDisabled()
   await input.setInputFiles(file(backup()))
-  await page.evaluate(() => localStorage.setItem('pixel-beads:projects:v1', '{broken'))
+  await page.evaluate(() => localStorage.setItem('pixel-beads:library:v2', '{broken'))
   await page.getByRole('button', { name: '作为新副本导入', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('现有作品库包含损坏')
   await expect(page.getByRole('list', { name: '待导入作品' })).toContainText('迁移图纸')
-  expect(await page.evaluate(() => localStorage.getItem('pixel-beads:projects:v1'))).toBe('{broken')
+  expect(await page.evaluate(() => localStorage.getItem('pixel-beads:library:v2'))).toBe('{broken')
 })

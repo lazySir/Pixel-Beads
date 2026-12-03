@@ -94,7 +94,8 @@ test('erasing the last bead is saved before switching to another project', async
   await page.getByTitle('使用奶油小兔模板').click()
   await expect(page.getByLabel('作品名称', { exact: true })).toHaveValue('奶油小兔')
   const saved = await page.evaluate((id) => {
-    const projects = JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!) as Project[]
+    const projects = JSON.parse(localStorage.getItem('pixel-beads:library:v2')!)
+      .projects as Project[]
     return projects.find((project) => project.id === id)
   }, original.id)
   expect(saved).toBeDefined()
@@ -151,7 +152,7 @@ test('copying a future-dated saved project gives the copy valid dates and keeps 
   page,
 }) => {
   await page.addInitScript(
-    (project) => localStorage.setItem('pixel-beads:projects:v1', JSON.stringify([project])),
+    (project) => localStorage.setItem('pixel-beads:library:v2', JSON.stringify([project])),
     futureProject,
   )
   await page.goto('/')
@@ -159,7 +160,8 @@ test('copying a future-dated saved project gives the copy valid dates and keeps 
   await page.getByRole('button', { name: `复制${futureProject.name}`, exact: true }).click()
   await expect(page.locator('.toast')).toContainText('副本已创建')
   const copy = await page.evaluate((id) => {
-    const projects = JSON.parse(localStorage.getItem('pixel-beads:projects:v1')!) as Project[]
+    const projects = JSON.parse(localStorage.getItem('pixel-beads:library:v2')!)
+      .projects as Project[]
     return projects.find((project) => project.id !== id && project.name.endsWith(' 副本'))
   }, futureProject.id)
   expect(copy).toBeDefined()

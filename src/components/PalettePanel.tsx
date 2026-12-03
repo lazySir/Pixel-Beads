@@ -26,6 +26,7 @@ export function PalettePanel({
   onReplace,
   onCustomColor,
   navigator,
+  onMaterials,
 }: {
   project: Project
   counts: ColorCount[]
@@ -39,6 +40,7 @@ export function PalettePanel({
   onReplace: (id: string) => void
   onCustomColor: () => void
   navigator?: ReactNode
+  onMaterials: () => void
 }) {
   const [tab, setTab] = useState<'used' | 'all'>('used')
   const [query, setQuery] = useState('')
@@ -232,7 +234,7 @@ export function PalettePanel({
           </span>
           <strong>
             {counts
-              .reduce((n, c) => n + Math.ceil(c.count * (1 + spare / 100)), 0)
+              .reduce((n, c) => n + Math.ceil((c.count * (100 + spare)) / 100), 0)
               .toLocaleString()}{' '}
             颗
           </strong>
@@ -242,11 +244,15 @@ export function PalettePanel({
           <strong>
             ¥{' '}
             {(
-              counts.reduce((n, c) => n + Math.ceil(c.count * (1 + spare / 100)), 0) * unitPrice
+              counts.reduce((n, c) => n + Math.ceil((c.count * (100 + spare)) / 100), 0) * unitPrice
             ).toFixed(2)}
           </strong>
         </div>
         <p>屏幕色仅供参考，请以实物色卡为准。</p>
+        <button className="button secondary full-width" onClick={onMaterials}>
+          <ShoppingBag size={15} />
+          库存与缺豆清单
+        </button>
       </div>
     </aside>
   )
